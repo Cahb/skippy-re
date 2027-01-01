@@ -107,7 +107,7 @@ void hud_draw(int sw, int sh, float ps, int cur, int hp, float level_time, float
 			for (int y = 0; y < lvl.dim_y; y++) {
 				const jjm_tile *t = &lvl.tiles[x][y];
 				r_color bc;
-				if (t->pickup_type == PU_CRYSTAL && !sim.picked[x][y])
+				if (sim_pickup_at(&sim, x, y) == PU_CRYSTAL)
 					bc = (r_color){ 90, 230, 110, 255 };
 				else if (t->type == TT_EXIT)
 					bc = (r_color){ 90, 210, 235, 255 };

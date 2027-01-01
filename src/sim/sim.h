@@ -106,10 +106,12 @@ typedef struct {
 	                        * and is HARMLESS on contact (dangerous only via its bombs) */
 	float   throw_cd;      /* thrower bomb cooldown (seconds) */
 	unsigned char  ai_type; /* enemy behaviour, authored in the spawn tile's clip_rule
-	                         * (re_g6_enemy_ai.md §3): 0 chase player, 1 walk to exit,
-	                         * 2 seek crystals, 3 seek type-5 cells, 5 follow a catcher */
-	unsigned short ai_cap;  /* pathfinder pop budget = the de-facto aggro range
-	                         * (50 default; 400/100/150 for types 1/2/3) */
+	                         * (RE FUN_00414df0/004172d0): 0 chase player, 1 walk to exit,
+	                         * 2 switch saboteur, 3 crystal eater, 5 follow a catcher,
+	                         * 7 flee from player; 101..104 = initial facing (mode 0) */
+	unsigned short ai_cap;  /* default pathfinder pop budget (50/400/100/150) */
+	unsigned char  drop_pickup; /* pickup dropped on ground death (clip 7/11->crystal, 77->heart) */
+	bool           ai_idle; /* no target this frame (types 5/7): suppresses thrower bombs */
 
 	/* interpolated render pose (world Z-up; x/y are cell-centered) */
 	float   rx, ry, rz;
@@ -198,6 +200,7 @@ typedef struct {
 	float            move_dur;                        /* seconds per cell */
 	float            turn_dur;                        /* seconds per 90-deg turn */
 	bool             picked[JJM_MAX_DIM][JJM_MAX_DIM]; /* pickups already collected (crystals + bonuses) */
+	unsigned char    drop_grid[JJM_MAX_DIM][JJM_MAX_DIM]; /* runtime pickups dropped by dead enemies */
 	bool             glue_used[JJM_MAX_DIM][JJM_MAX_DIM]; /* glue tiles already spent (single-use pads) */
 	float            time_bonus;                       /* transient: +seconds from Time pickups, drained by main */
 	int              crystals_total;                  /* crystals present at start */
@@ -235,6 +238,15 @@ typedef struct {
 	sim_event        events[SIM_MAX_EVENTS];           /* SFX events raised this frame */
 	int              num_events;                        /* main drains + resets to 0 */
 } sim_state;
+
+/* live pickup byte on cell (x,y): 0 if collected/eaten, else any enemy-dropped
+ * pickup (drop_grid) overriding the static .jjm pickup_type. */
+static inline unsigned char sim_pickup_at(const sim_state *s, int x, int y)
+{
+	if (s->picked[x][y])
+		return 0;
+	return s->drop_grid[x][y] ? s->drop_grid[x][y] : s->lvl->tiles[x][y].pickup_type;
+}
 
 /* place John at the spawn tile, facing -X, alive. */
 void sim_init(sim_state *s, const jjm_level *lvl);

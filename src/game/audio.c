@@ -205,7 +205,7 @@ void audio_play_event(const sim_event *e, r_camera view, float t)
 	case SIM_EV_PICKUP: {
 		int cx = (int)e->x, cy = (int)e->y;
 		int pt = (cx >= 0 && cy >= 0 && cx < lvl.dim_x && cy < lvl.dim_y)
-		         ? lvl.tiles[cx][cy].pickup_type : 0;
+		         ? (sim.drop_grid[cx][cy] ? sim.drop_grid[cx][cy] : lvl.tiles[cx][cy].pickup_type) : 0;
 		int adn = (pt >= 0 && pt < 16) ? PT_TO_ADD[pt] : 0;
 		snd = adn ? g_scene.add_snd[adn][addvar] : g_scene.snd_pickup;
 		break;

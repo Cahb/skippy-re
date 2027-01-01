@@ -394,7 +394,7 @@ static void scene_pick(const struct render_frame *rf, struct picker *pick)
 				float h = (float)t->z_pos;
 				float d = ray_aabb(ro, rd, (r_vec3){x, y, h - g_scene.thk}, (r_vec3){x + 1, y + 1, h});
 				if (d >= 0 && d < best) { best = d; k = PICK_TILE; px = x; py = y; }
-				if (t->pickup_type == 1 && !sim.picked[x][y]) {
+				if (sim_pickup_at(&sim, x, y) == PU_CRYSTAL) {
 					float dc = ray_aabb(ro, rd, (r_vec3){x + 0.3f, y + 0.3f, h + 0.2f},
 					                    (r_vec3){x + 0.7f, y + 0.7f, h + 0.9f});
 					if (dc >= 0 && dc < best) { best = dc; k = PICK_CRYSTAL; px = x; py = y; }
@@ -530,22 +530,19 @@ static void draw_world_tiles(const struct render_frame *rf)
 				         0.0f, rf->t, tile_seed(x, y), false);
 			/* pickup 1 = crystal (transparent pass); 2 = catcher, 3 = thrower —
 			 * both now drawn live from sim.enemies (they move); others = box */
-			if (t->pickup_type >= 5 && t->pickup_type < 16 && g_scene.pickup_obj[t->pickup_type].n > 0
-			           && !sim.picked[x][y]) {
+			unsigned char pk = sim_pickup_at(&sim, x, y);
+			if (pk >= 5 && pk < 16 && g_scene.pickup_obj[pk].n > 0) {
 				/* bonus (heart/freeze/speed/...): float height is the theme's Position Y
 				 * (applied by draw_obj), spin/bob/pump the theme's Rotate/Oscillate/Pump/
 				 * RandomYAngle — no hardcoded offset or rate. */
-				draw_obj(&g_scene.pickup_obj[t->pickup_type], (r_vec3){ x + 0.5f, y + 0.5f, h },
+				draw_obj(&g_scene.pickup_obj[pk], (r_vec3){ x + 0.5f, y + 0.5f, h },
 				         0.0f, rf->t, tile_seed(x, y), false);
-			} else if (t->pickup_type == PU_SURPRISE && g_scene.surprise_obj.n > 0
-			           && !sim.picked[x][y]) {
+			} else if (pk == PU_SURPRISE && g_scene.surprise_obj.n > 0) {
 				/* the surprise box (theme slot 24); its roll happens in the sim
 				 * on landing, so it draws as the crate until collected */
 				draw_obj(&g_scene.surprise_obj, (r_vec3){ x + 0.5f, y + 0.5f, h },
 				         0.0f, rf->t, tile_seed(x, y), false);
-			} else if (t->pickup_type && t->pickup_type != 1 && t->pickup_type != 2
-			           && t->pickup_type != 3 && t->pickup_type != 100
-			           && !sim.picked[x][y]) {
+			} else if (pk && pk != 1 && pk != 2 && pk != 3 && pk != 100) {
 				r_vec3 pc = { x + 0.5f, y + 0.5f, h + 0.5f };   /* unmapped (255) fallback */
 				r_draw_box(pc, (r_vec3){0.3f, 0.3f, 0.3f}, (r_color){230, 60, 90, 255});
 			}
@@ -871,7 +868,7 @@ static void draw_transparent(const char *base, const struct render_frame *rf)
 	if (g_scene.crystal_mesh >= 0) {
 		for (int x = 0; x < lvl.dim_x; x++)
 			for (int y = 0; y < lvl.dim_y; y++) {
-				if (lvl.tiles[x][y].pickup_type != 1 || sim.picked[x][y])
+				if (sim_pickup_at(&sim, x, y) != PU_CRYSTAL)
 					continue;
 				float h = (float)lvl.tiles[x][y].z_pos;
 				float yaw, bob, sc;   /* data-driven spin/bob from the theme (Rotate/Oscillate/RandomYAngle) */
@@ -905,7 +902,7 @@ static void draw_additive_fx(const struct render_frame *rf)
 	if (g_scene.crystal_fx_tex >= 0)
 		for (int x = 0; x < lvl.dim_x; x++)
 			for (int y = 0; y < lvl.dim_y; y++) {
-				if (lvl.tiles[x][y].pickup_type != 1 || sim.picked[x][y])
+				if (sim_pickup_at(&sim, x, y) != PU_CRYSTAL)
 					continue;
 				float h = (float)lvl.tiles[x][y].z_pos;
 				float yaw, bob, sc;   /* same theme anim as the gem, so the spark rides it */
@@ -923,8 +920,8 @@ static void draw_additive_fx(const struct render_frame *rf)
 	 * additive pass of the same generic drawer used for their meshes in the opaque pass. */
 	for (int x = 0; x < lvl.dim_x; x++)
 		for (int y = 0; y < lvl.dim_y; y++) {
-			int pk = lvl.tiles[x][y].pickup_type;
-			if (pk < 5 || pk >= 16 || sim.picked[x][y] || g_scene.pickup_obj[pk].n == 0)
+			int pk = sim_pickup_at(&sim, x, y);
+			if (pk < 5 || pk >= 16 || g_scene.pickup_obj[pk].n == 0)
 				continue;
 			float h = (float)lvl.tiles[x][y].z_pos;
 			draw_obj(&g_scene.pickup_obj[pk], (r_vec3){ x + 0.5f, y + 0.5f, h },

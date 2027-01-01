@@ -312,14 +312,43 @@ static void init_teleport_pairs(sim_state *s, const jjm_level *lvl)
 		}
 }
 
-/* behaviour type + search cap from the spawn tile's clip_rule (re_g6_enemy_ai.md §3):
- * the map authors each enemy's AI; clip >= 0x65 is a model/skin variant -> plain
- * chaser. The cap is the pathfinder's pop budget = the de-facto aggro range. */
-static void ai_assign(sim_player *e, uint8_t clip)
+/* initial enemy facing from spawn clip_rule (RE FUN_004172d0 0x4172d0):
+ * clip_rule >= 0x65 (101..104) encodes facing_direction = clip - 100 (1..4);
+ * all other values spawn facing 1 (DIR_NX). */
+static sim_dir enemy_spawn_facing(uint8_t clip)
 {
-	static const unsigned short caps[8] = { 50, 400, 100, 150, 50, 50, 50, 150 };
-	e->ai_type = clip >= 0x65 ? 0 : clip;
-	e->ai_cap  = e->ai_type < 8 ? caps[e->ai_type] : 50;
+	if (clip >= 0x65) {
+		int f = (int)clip - 100;
+		if (f >= 1 && f <= 4)
+			return SPAWN_FACE[f];
+	}
+	return DIR_NX;
+}
+
+/* behaviour type, search cap, and death-drop pickup from the spawn tile's
+ * clip_rule (RE FUN_004172d0 & FUN_00414df0):
+ *  - clip < 0x65: ai_type = clip; clip 7 & 11 drop a crystal on death (11 also
+ *    increments crystals_total), clip 77 (0x4d) drops a heart.
+ *  - clip >= 0x65 (101..104): initial facing direction above; plain chaser (0). */
+static void ai_assign(sim_state *s, sim_player *e, uint8_t clip)
+{
+	static const unsigned short caps[8] = { 50, 400, 100, 150, 50, 150, 50, 150 };
+	e->drop_pickup = 0;
+	e->ai_idle = false;
+	if (clip < 0x65) {
+		if (clip == 0x0b) {
+			e->drop_pickup = PU_CRYSTAL;
+			s->crystals_total++;
+		} else if (clip == 0x4d) {
+			e->drop_pickup = PU_HEART;
+		} else if (clip == 7) {
+			e->drop_pickup = PU_CRYSTAL;
+		}
+		e->ai_type = clip;
+	} else {
+		e->ai_type = 0;
+	}
+	e->ai_cap = e->ai_type < 8 ? caps[e->ai_type] : 50;
 }
 
 static void init_spawns(sim_state *s, const jjm_level *lvl)
@@ -329,16 +358,17 @@ static void init_spawns(sim_state *s, const jjm_level *lvl)
 	 * on contact — so they live in the enemies[] array with is_thrower set. */
 	for (int x = 0; x < lvl->dim_x; x++)
 		for (int y = 0; y < lvl->dim_y; y++) {
+			uint8_t clip = lvl->tiles[x][y].clip_rule;
 			if (lvl->tiles[x][y].pickup_type == PU_CATCHER && s->num_enemies < SIM_MAX_ENEMIES) {
 				sim_player *c = &s->enemies[s->num_enemies++];
-				place_entity(s, c, x, y, DIR_NX);
-				ai_assign(c, lvl->tiles[x][y].clip_rule);
+				place_entity(s, c, x, y, enemy_spawn_facing(clip));
+				ai_assign(s, c, clip);
 			}
 			if (lvl->tiles[x][y].pickup_type == PU_THROWER && s->num_enemies < SIM_MAX_ENEMIES) {
 				sim_player *th = &s->enemies[s->num_enemies++];
-				place_entity(s, th, x, y, DIR_NX);
+				place_entity(s, th, x, y, enemy_spawn_facing(clip));
 				th->is_thrower = true;
-				ai_assign(th, lvl->tiles[x][y].clip_rule);
+				ai_assign(s, th, clip);
 			}
 			if (lvl->tiles[x][y].pickup_type == PU_FACTORY && s->num_factories < SIM_MAX_FACTORIES) {
 				int cl = lvl->tiles[x][y].clip_rule;
@@ -552,7 +582,8 @@ void sim_respawn_player(sim_state *s)
 		sim_player *e = &s->enemies[i];
 		if (e->removed || e->dying_t > 0.0f)
 			continue;
-		place_entity(s, e, e->home_x, e->home_y, DIR_NX);
+		place_entity(s, e, e->home_x, e->home_y,
+		             enemy_spawn_facing(s->lvl->tiles[e->home_x][e->home_y].clip_rule));
 	}
 }
 
@@ -563,9 +594,9 @@ void sim_respawn_player(sim_state *s)
 static void try_collect(sim_state *s, sim_player *p)
 {
 	int x = p->cx, y = p->cy;
-	if (s->picked[x][y])
+	int t = sim_pickup_at(s, x, y);
+	if (!t)
 		return;
-	int t = s->lvl->tiles[x][y].pickup_type;
 	if (t == PU_PARAGLIDE && (p->falling || p->gliding))
 		return;   /* chute refills only collect grounded (RE 0x41fcb0: is_falling gate;
 		           * everything else collects mid-air — glide-through crystal runs) */
@@ -865,7 +896,7 @@ static void thrower_throw(sim_state *s, sim_player *t, float dt, bool frozen)
 	if (t->throw_cd > 0.0f)
 		t->throw_cd -= dt;
 	if (frozen || t->throw_cd > 0.0f || t->removed || t->dying_t > 0.0f
-	    || !s->p.alive || s->p.falling)
+	    || t->ai_idle || t->ai_type == 2 || !s->p.alive || s->p.falling)
 		return;
 	int dx = s->p.cx - t->cx, dy = s->p.cy - t->cy;
 	if (abs(dx) > 1 || abs(dy) > 1)
@@ -913,7 +944,7 @@ static void factory_tick(sim_state *s, float dt, bool frozen)
 			continue;                                  /* board truly full of live enemies */
 		memset(slot, 0, sizeof *slot);                 /* clear removed/dying/thrower state */
 		place_entity(s, slot, f->cx, f->cy, DIR_NX);
-		ai_assign(slot, 0);                            /* factory spawns are plain chasers */
+		ai_assign(s, slot, 0);                         /* factory spawns are plain chasers */
 	}
 }
 
@@ -1530,6 +1561,15 @@ static void tick_entity(sim_state *s, sim_player *p, float dt, bool is_player)
 		if (p->dying_t > 0.0f && (p->dying_t -= dt) <= 0.0f) {
 			p->dying_t = 0.0f;
 			p->removed = true;   /* gone for good this level attempt */
+			/* RE FUN_00414df0 (0x415b8c): enemies spawned with a death-drop item
+			 * (clip 7/11 -> crystal, clip 77 -> heart) drop it on their cell if
+			 * they died on solid ground (rz > 0). */
+			if (p->drop_pickup != 0 && p->rz > 0.0f
+			    && p->cx >= 0 && p->cy >= 0
+			    && p->cx < s->lvl->dim_x && p->cy < s->lvl->dim_y) {
+				s->drop_grid[p->cx][p->cy] = p->drop_pickup;
+				s->picked[p->cx][p->cy] = false;
+			}
 		}
 		return;
 	}
@@ -1603,21 +1643,35 @@ static int ai_z(const sim_state *s, int x, int y)
 }
 
 /* the original stamps entity_reservation (tile +0x1a5) on cells an entity occupies
- * or is entering: 4 = the player, others = enemies. Pathing reads it in the switch
- * and glue clauses below. */
+ * or is entering: 4 = player, 3 = thrower, 2 = catcher. Pathing reads it in the
+ * type-7 avoidance, type-2 switch, and glue clauses (is_cell_walkable 0x401cd0). */
 static int ai_reserved(const sim_state *s, int x, int y)
 {
 	if ((s->p.cx == x && s->p.cy == y) || (s->p.moving && s->p.tx == x && s->p.ty == y))
 		return 4;
+	if (thrower_occupies(s, x, y, NULL))
+		return 3;
 	if (enemy_occupies(s, x, y, NULL))
 		return 2;
 	return 0;
 }
 
-/* node walkability (is_cell_walkable 0x401cd0, catcher-mode rules): statically
- * typed cells count — an elevator shaft or a mover's home cell is a graph NODE even
- * while the car/platform is elsewhere (that's what lets enemies path to a mover and
- * WAIT for it; presence/alignment gates the actual step, not the plan). */
+/* true if a switch cell's paired bridge is currently extended (active). */
+static bool switch_is_active(const sim_state *s, int x, int y)
+{
+	int cr = s->lvl->tiles[x][y].clip_rule;
+	if (cr <= 0)
+		return false;
+	for (int i = 0; i < s->num_bridges; i++)
+		if (s->bridges[i].id == cr - 1)
+			return s->bridges[i].extended || (s->bridges[i].animating && s->bridges[i].target_ext);
+	return false;
+}
+
+/* node walkability (is_cell_walkable 0x401cd0, verified clause-for-clause):
+ * statically typed cells count — an elevator shaft or a mover's home cell is a
+ * graph NODE even while the car/platform is elsewhere (that's what lets enemies
+ * path to a mover and WAIT for it; presence/alignment gates the actual step). */
 static bool ai_walkable(const sim_state *s, const sim_player *e, int x, int y)
 {
 	const jjm_level *l = s->lvl;
@@ -1634,9 +1688,15 @@ static bool ai_walkable(const sim_state *s, const sim_player *e, int x, int y)
 		return s->obstacle_gone[x][y];
 	if (t == TT_DESTRUCT)
 		return !s->destruct_open[x][y];
-	if (t == TT_SWITCH)    /* mode-2 rule: catchers pass a switch only while it is
-	                          occupied or player-reserved (0x401cd0) */
-		return (e && e->is_thrower) || ai_reserved(s, x, y) != 0;
+	if (e && e->ai_type == 7) {
+		/* fleeing enemy avoids cells reserved by the player (4) or throwers (3) */
+		int r = ai_reserved(s, x, y);
+		if (r == 4 || r == 3)
+			return false;
+	}
+	if (t == TT_SWITCH && e && e->ai_type == 2)
+		/* switch saboteur only steps on ACTIVE switches unless player is on it */
+		return switch_is_active(s, x, y) || ai_reserved(s, x, y) == 4;
 	return true;
 }
 
@@ -1779,14 +1839,14 @@ static void ai_propagate(short id)
 	}
 }
 
-/* one chase decision for enemy e hunting (tx,ty): the enemy's next hop direction,
- * or -1 = no move this frame (out of budget = dormant / no route / mid-anything). */
-static int ai_next_dir(sim_state *s, const sim_player *e, int tx, int ty)
+/* one chase decision for enemy e hunting (tx,ty) with pop budget `cap`: the
+ * enemy's next hop direction, or -1 = no move this frame (out of budget / no route). */
+static int ai_next_dir(sim_state *s, const sim_player *e, int tx, int ty, unsigned short cap)
 {
 	const jjm_level *l = s->lvl;
 	int W = l->dim_x, H = l->dim_y;
 	int gx = e->cx, gy = e->cy;                    /* GOAL = the enemy (backward) */
-	if ((gx == tx && gy == ty) || tx < 0 || ty < 0 || tx >= W || ty >= H)
+	if (cap == 0 || (gx == tx && gy == ty) || tx < 0 || ty < 0 || tx >= W || ty >= H)
 		return -1;
 	if (!ai_walkable(s, e, tx, ty) || !ai_walkable(s, e, gx, gy))
 		return -1;                                 /* ai_compute_path endpoint guard */
@@ -1844,7 +1904,7 @@ static int ai_next_dir(sim_state *s, const sim_player *e, int tx, int ty)
 				ai_pool[cur].child[ai_pool[cur].nchild++] = nb;
 		}
 		pops++;
-	} while (pops < e->ai_cap);
+	} while (pops < (int)cap);
 	if (found < 0)
 		return -1;                                 /* budget spent: out of aggro range */
 	short par = ai_pool[found].parent;             /* adjacent to the enemy — its next cell */
@@ -1856,66 +1916,102 @@ static int ai_next_dir(sim_state *s, const sim_player *e, int tx, int ty)
 	return -1;
 }
 
-/* per-frame chase target by behaviour type (re_g6_enemy_ai.md §3, chosen in
- * game_tick); false = idle this frame. Types 5/7 target-finders are only partially
- * traced (MEDIUM confidence): 5 follows the nearest other catcher, 7 idles. */
-static bool ai_target(const sim_state *s, const sim_player *e, int *tx, int *ty)
+/* per-frame target + direction by behaviour type (RE FUN_00414df0 0x4159xx,
+ * FUN_0041b680, FUN_0041b810, FUN_00412530):
+ *  0 (default): chase player, cap 50
+ *  1: walk to exit (TT_EXIT), cap 400
+ *  2: switch saboteur — nearest ACTIVE switch within dist < 7 (cap 100);
+ *     if unreachable -> fallback to player cap 50; if none -> player cap 100
+ *  3: crystal eater — nearest uncollected crystal within dist < 5 (cap 150);
+ *     if unreachable or none -> fallback to player cap 100
+ *  5: escort/leader-follow — active catcher (!is_thrower), cap 150; else idle
+ *  7: fleeing crystal-carrier — farthest non-void unreserved cell from player,
+ *     cap 150; else idle */
+static int ai_choose_dir(sim_state *s, sim_player *e)
 {
 	const jjm_level *l = s->lvl;
-	int bx = -1, by = -1;
-	long bd = 0;
+	e->ai_idle = false;
 	switch (e->ai_type) {
-	case 1:                        /* walks to the level exit (the type-4 cell) */
+	case 1:
 		for (int x = 0; x < l->dim_x; x++)
 			for (int y = 0; y < l->dim_y; y++)
-				if (l->tiles[x][y].type == TT_EXIT) {
-					*tx = x; *ty = y;
-					return true;
-				}
-		break;
-	case 2:                        /* crystal-seeker; the player once none remain */
+				if (l->tiles[x][y].type == TT_EXIT)
+					return ai_next_dir(s, e, x, y, 400);
+		return ai_next_dir(s, e, s->p.cx, s->p.cy, 400);
+
+	case 2: {                      /* FUN_0041b680(..., 7): nearest active switch */
+		int bx = -1, by = -1, best = 7;
 		for (int x = 0; x < l->dim_x; x++)
 			for (int y = 0; y < l->dim_y; y++) {
-				if (l->tiles[x][y].pickup_type != PU_CRYSTAL || s->picked[x][y])
+				if (l->tiles[x][y].type != TT_SWITCH || !switch_is_active(s, x, y))
 					continue;
-				long dd = (long)(x - e->cx) * (x - e->cx) + (long)(y - e->cy) * (y - e->cy);
-				if (bx < 0 || dd < bd) { bd = dd; bx = x; by = y; }
+				int dx = x - e->cx, dy = y - e->cy;
+				int dist = (int)sqrtf((float)(dx * dx + dy * dy));
+				if (dist > 0 && dist < best) { best = dist; bx = x; by = y; }
 			}
-		break;
-	case 3:                        /* nearest type-5 cell (find_cell_of_type 0x41b810,
-	                                  doc-literal); the player when none */
+		if (bx >= 0) {
+			int d = ai_next_dir(s, e, bx, by, 100);
+			return d >= 0 ? d : ai_next_dir(s, e, s->p.cx, s->p.cy, 50);
+		}
+		return ai_next_dir(s, e, s->p.cx, s->p.cy, 100);
+	}
+
+	case 3: {                      /* FUN_0041b810(..., 5): nearest crystal within 5 */
+		int bx = -1, by = -1, best = 5;
 		for (int x = 0; x < l->dim_x; x++)
 			for (int y = 0; y < l->dim_y; y++) {
-				if (l->tiles[x][y].type != 5)
+				if (sim_pickup_at(s, x, y) != PU_CRYSTAL)
 					continue;
-				long dd = (long)(x - e->cx) * (x - e->cx) + (long)(y - e->cy) * (y - e->cy);
-				if (bx < 0 || dd < bd) { bd = dd; bx = x; by = y; }
+				int dx = x - e->cx, dy = y - e->cy;
+				int dist = (int)sqrtf((float)(dx * dx + dy * dy));
+				if (dist > 0 && dist < best) { best = dist; bx = x; by = y; }
 			}
-		break;
-	case 5:                        /* leader-follow: the nearest other catcher; else idle */
+		if (bx >= 0) {
+			int d = ai_next_dir(s, e, bx, by, 150);
+			if (d >= 0)
+				return d;
+		}
+		return ai_next_dir(s, e, s->p.cx, s->p.cy, 100);
+	}
+
+	case 5: {                      /* FUN_00414df0 L20141: follow active catcher, cap 150 */
+		int bx = -1, by = -1;
 		for (int i = 0; i < s->num_enemies; i++) {
 			const sim_player *o = &s->enemies[i];
 			if (o == e || o->removed || !o->alive || o->is_thrower)
 				continue;
-			long dd = (long)(o->cx - e->cx) * (o->cx - e->cx)
-			        + (long)(o->cy - e->cy) * (o->cy - e->cy);
-			if (bx < 0 || dd < bd) { bd = dd; bx = o->cx; by = o->cy; }
+			bx = o->cx;
+			by = o->cy;
 		}
-		if (bx < 0)
-			return false;
-		break;
-	case 7:                        /* special finder (FUN_00412530) unresolved: idle */
-		return false;
+		if (bx < 0) {
+			e->ai_idle = true;
+			return -1;
+		}
+		return ai_next_dir(s, e, bx, by, 150);
+	}
+
+	case 7: {                      /* FUN_00412530: farthest non-void unreserved cell from player */
+		int bx = -1, by = -1;
+		double best = 0.0;
+		for (int x = 0; x < l->dim_x; x++)
+			for (int y = 0; y < l->dim_y; y++) {
+				if (l->tiles[x][y].type == TT_VOID || ai_reserved(s, x, y) != 0)
+					continue;
+				double dx = (double)(x - s->p.cx);
+				double dy = (double)(y - s->p.cy);
+				double d2 = sqrt(dx * dx + dy * dy);
+				if (d2 > best) { best = d2; bx = x; by = y; }
+			}
+		if (bx < 0) {
+			e->ai_idle = true;
+			return -1;
+		}
+		return ai_next_dir(s, e, bx, by, 150);
+	}
+
 	default:
-		break;
+		return ai_next_dir(s, e, s->p.cx, s->p.cy, e->ai_cap);
 	}
-	if ((e->ai_type == 2 || e->ai_type == 3 || e->ai_type == 5) && bx >= 0) {
-		*tx = bx; *ty = by;
-		return true;
-	}
-	*tx = s->p.cx;
-	*ty = s->p.cy;
-	return true;
 }
 
 /* §4 "mistimed platform" gate: will the platform under (x,y) still be there when a
@@ -1953,12 +2049,17 @@ static void ai_step(sim_state *s, sim_player *e)
 	if (!e->alive || e->removed || e->dying_t > 0.0f
 	    || e->moving || e->turning || e->falling || e->glue_t > 0.0f || e->launching)
 		return;
+	/* RE FUN_00412240 (0x4122d5): AI type 3 (crystal eater) consumes an uncollected
+	 * crystal when resting at its tile height. */
+	if (e->ai_type == 3 && sim_pickup_at(s, e->cx, e->cy) == PU_CRYSTAL
+	    && fabsf(e->rz - (float)s->lvl->tiles[e->cx][e->cy].z_pos) < 0.1f) {
+		s->picked[e->cx][e->cy] = true;
+		s->drop_grid[e->cx][e->cy] = 0;
+		raise_event(s, SIM_EV_CRYSTAL, e->rx, e->ry, e->rz);
+	}
 	if (s->lvl->tiles[e->cx][e->cy].type == TT_JUMPPAD)
 		return;                    /* on a pad: must ride it (tick_idle fires the launch) */
-	int tx, ty;
-	if (!ai_target(s, e, &tx, &ty))
-		return;
-	int d = ai_next_dir(s, e, tx, ty);
+	int d = ai_choose_dir(s, e);
 	if (d < 0)
 		return;
 	if (e->facing != (sim_dir)d) {
@@ -2021,8 +2122,8 @@ void sim_tick(sim_state *s, float dt)
 			sim_player *e = &s->enemies[i];
 			if (e->removed || e->dying_t > 0.0f || e->is_thrower)   /* dying/gone/thrower = harmless on touch */
 				continue;
-			float dx = e->rx - s->p.rx, dy = e->ry - s->p.ry;
-			if (dx * dx + dy * dy < 0.36f && fabsf(e->rz - s->p.rz) < 1.0f) {
+			float dx = e->rx - s->p.rx, dy = e->ry - s->p.ry, dz = e->rz - s->p.rz;
+			if (dx * dx + dy * dy + dz * dz < 0.25f) {   /* 3D dist < 0.5 (RE FUN_00414df0) */
 				raise_event(s, SIM_EV_CAUGHT, s->p.rx, s->p.ry, s->p.rz);
 				kill_player(s);   /* caught -> death sequence (crystals kept) */
 				break;
