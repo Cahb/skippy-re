@@ -9,7 +9,7 @@
 #include "formats/hsc.h"
 
 enum menu_screen {
-	MS_NONE = 0, MS_MAIN, MS_PAUSE, MS_OPTIONS,
+	MS_NONE = 0, MS_MAIN, MS_PAUSE, MS_OPTIONS, MS_CONTROLS,
 	MS_LOAD, MS_SAVE, MS_RECORDS, MS_CREDITS, MS_NAME_ENTRY,
 };
 
@@ -26,7 +26,7 @@ enum menu_action {
 
 #define MENU_MAIN_N  6
 #define MENU_PAUSE_N 6
-#define MENU_OPT_N   5
+#define MENU_OPT_N   6
 #define MENU_NAME_MAX 20
 
 /* what a committed MS_NAME_ENTRY names: a highscore row or a save slot. */
@@ -42,6 +42,7 @@ struct menu {
 	int  name_max;                  /* typing cap (savename[10] vs highscore) */
 	enum menu_name_for name_for;
 	int  save_slot;                 /* the slot being named (NE_SAVE) */
+	bool rebinding;                 /* MS_CONTROLS: waiting for next pressed key */
 	sav_slot  slots[SAV_SLOTS];     /* cached for the load/save screens */
 	bool      slot_ok[SAV_SLOTS];
 	hsc_table records;              /* cached for the records screen */

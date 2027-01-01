@@ -918,6 +918,39 @@ static int rl_key(int key)
 bool r_any_key_pressed(void) { return GetKeyPressed() != 0 || IsMouseButtonPressed(MOUSE_BUTTON_LEFT); }
 bool r_key_pressed(int key) { return IsKeyPressed(rl_key(key)); }
 bool r_key_down(int key)    { return IsKeyDown(rl_key(key)); }
+
+int r_last_key_pressed(void)
+{
+	int k = GetKeyPressed();
+	if (k == 0)
+		return 0;
+	if ((k >= KEY_A && k <= KEY_Z) || (k >= KEY_ZERO && k <= KEY_NINE))
+		return k;
+	if (k >= KEY_F1 && k <= KEY_F12)
+		return R_KEY_F1 + (k - KEY_F1);
+	switch (k) {
+	case KEY_SPACE:         return R_KEY_SPACE;
+	case KEY_ENTER:         return R_KEY_ENTER;
+	case KEY_LEFT_SHIFT:
+	case KEY_RIGHT_SHIFT:   return R_KEY_SHIFT;
+	case KEY_LEFT_CONTROL:
+	case KEY_RIGHT_CONTROL: return R_KEY_CTRL;
+	case KEY_UP:            return R_KEY_UP;
+	case KEY_DOWN:          return R_KEY_DOWN;
+	case KEY_LEFT:          return R_KEY_LEFT;
+	case KEY_RIGHT:         return R_KEY_RIGHT;
+	case KEY_ESCAPE:        return R_KEY_ESC;
+	case KEY_BACKSPACE:     return R_KEY_BACKSPACE;
+	case KEY_TAB:           return R_KEY_TAB;
+	case KEY_DELETE:        return R_KEY_DELETE;
+	case KEY_PAGE_UP:       return R_KEY_PGUP;
+	case KEY_PAGE_DOWN:     return R_KEY_PGDN;
+	case KEY_MINUS:         return R_KEY_MINUS;
+	case KEY_EQUAL:         return R_KEY_EQUAL;
+	default:                return 0;
+	}
+}
+
 int  r_char_pressed(void)   { return GetCharPressed(); }
 void r_poll_input(void)     { PollInputEvents(); }
 float r_mouse_wheel(void)   { return GetMouseWheelMove(); }

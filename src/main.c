@@ -414,26 +414,27 @@ static void check_transitions(struct game *g)
 	}
 }
 
-/* TANK controls + player camera/action controls (RE FUN_00403940 & 0x419c30..0x41fc90):
- * W/S or UP/DOWN hop, A/D or LEFT/RIGHT turn, SPACE/B drop bomb, DELETE Harakiri,
- * Q/= Zoom In, Z/- Zoom Out, TAB OverView, X/C CamMode Left/Right, PgUp/PgDn Pitch. */
+/* TANK controls + player camera/action controls, all driven by g_opts.keys[]
+ * (rebindable in Options -> Controls; defaults match W/S/A/D/SPACE + original keys). */
 static void tank_input(struct game *g, float dt)
 {
 	bool inv = sim.inverse_t > 0.0f;
-	if      (r_key_down(R_KEY_W) || r_key_down(R_KEY_UP))    (inv ? sim_back : sim_forward)(&sim);
-	else if (r_key_down(R_KEY_S) || r_key_down(R_KEY_DOWN))  (inv ? sim_forward : sim_back)(&sim);
-	if      (r_key_pressed(R_KEY_A) || r_key_pressed(R_KEY_LEFT))  sim_turn(&sim, inv ? +1 : -1);
-	else if (r_key_pressed(R_KEY_D) || r_key_pressed(R_KEY_RIGHT)) sim_turn(&sim, inv ? -1 : +1);
-	if (r_key_pressed(R_KEY_SPACE) || r_key_pressed(R_KEY_B))
+	if      (r_key_down(g_opts.keys[ACT_FORWARD]))         (inv ? sim_back : sim_forward)(&sim);
+	else if (r_key_down(g_opts.keys[ACT_BACK]))            (inv ? sim_forward : sim_back)(&sim);
+	if      (r_key_pressed(g_opts.keys[ACT_TURN_LEFT]))    sim_turn(&sim, inv ? +1 : -1);
+	else if (r_key_pressed(g_opts.keys[ACT_TURN_RIGHT]))   sim_turn(&sim, inv ? -1 : +1);
+	if (r_key_pressed(g_opts.keys[ACT_BOMB]))
 		sim_drop_bomb(&sim);
-	if (r_key_pressed(R_KEY_DELETE))
+	if (r_key_pressed(g_opts.keys[ACT_HARAKIRI]))
 		sim_harakiri(&sim);
 
-	int zoom_dir  = (r_key_down(R_KEY_Z) || r_key_down(R_KEY_MINUS)) ? +1
-	              : (r_key_down(R_KEY_Q) || r_key_down(R_KEY_EQUAL)) ? -1 : 0;
-	int yaw_dir   = r_key_down(R_KEY_C) ? +1 : r_key_down(R_KEY_X) ? -1 : 0;
-	int pitch_dir = r_key_down(R_KEY_PGUP) ? +1 : r_key_down(R_KEY_PGDN) ? -1 : 0;
-	bool overview = r_key_down(R_KEY_TAB);
+	int zoom_dir  = r_key_down(g_opts.keys[ACT_ZOOM_OUT])  ? +1
+	              : r_key_down(g_opts.keys[ACT_ZOOM_IN])   ? -1 : 0;
+	int yaw_dir   = r_key_down(g_opts.keys[ACT_CAM_RIGHT]) ? +1
+	              : r_key_down(g_opts.keys[ACT_CAM_LEFT])  ? -1 : 0;
+	int pitch_dir = r_key_down(g_opts.keys[ACT_CAM_UP])    ? +1
+	              : r_key_down(g_opts.keys[ACT_CAM_DOWN])  ? -1 : 0;
+	bool overview = r_key_down(g_opts.keys[ACT_OVERVIEW]);
 	cam_control_update(&g->boom, dt, zoom_dir, yaw_dir, pitch_dir, overview);
 }
 

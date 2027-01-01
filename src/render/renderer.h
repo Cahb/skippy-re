@@ -200,6 +200,7 @@ typedef enum {
 bool  r_any_key_pressed(void);      /* any key or left-click this frame (splash skip) */
 bool  r_key_pressed(int key);       /* went down this frame (edge) */
 bool  r_key_down(int key);          /* held */
+int   r_last_key_pressed(void);     /* next pressed r_key code this frame (0 = none) — key rebind */
 int   r_char_pressed(void);         /* next queued typed char (0 = none) — name entry */
 void  r_poll_input(void);           /* refresh key edges on a frame that skips drawing
                                        (scene reloads) — else the old edges fire twice */

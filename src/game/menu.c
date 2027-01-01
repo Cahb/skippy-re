@@ -21,7 +21,7 @@ static const char *const PAUSE_ITEMS[MENU_PAUSE_N] = {
 	"Resume", "Save", "Load", "Options", "To Menu", "Quit",
 };
 static const char *const OPT_ITEMS[MENU_OPT_N] = {
-	"Volume", "Music", "Effects", "Music on/off", "Back",
+	"Volume", "Music", "Effects", "Music on/off", "Controls", "Back",
 };
 
 const char *menu_main_label(int i)  { return i >= 0 && i < MENU_MAIN_N ? MAIN_ITEMS[i] : ""; }
@@ -33,7 +33,8 @@ static int screen_items(const struct menu *m)
 	switch (m->scr) {
 	case MS_MAIN:    return MENU_MAIN_N;
 	case MS_PAUSE:   return MENU_PAUSE_N;
-	case MS_OPTIONS: return MENU_OPT_N;
+	case MS_OPTIONS:  return MENU_OPT_N;
+	case MS_CONTROLS: return ACT_COUNT + 2;  /* 13 actions + Reset Defaults + Back */
 	case MS_LOAD:
 	case MS_SAVE:    return SAV_SLOTS + 1;   /* 6 slots + back */
 	default:         return 0;               /* records/credits/name: any-confirm screens */
@@ -66,12 +67,14 @@ void menu_open(struct menu *m, enum menu_screen scr, const char *base)
 		m->back[m->depth++] = m->scr;
 	m->scr = scr;
 	m->sel = 0;
+	m->rebinding = false;
 }
 
 void menu_pop(struct menu *m)
 {
 	m->scr = m->depth > 0 ? m->back[--m->depth] : MS_NONE;
 	m->sel = 0;
+	m->rebinding = false;
 }
 
 /* LEFT/RIGHT on an options row (the original's option-adjuster semantics). */
@@ -91,6 +94,20 @@ static void opt_adjust(int row, int dir)
 
 enum menu_action menu_update(struct menu *m, const char *base)
 {
+	/* MS_CONTROLS key-capture mode: intercept the next key press before nav. */
+	if (m->scr == MS_CONTROLS && m->rebinding) {
+		int k = r_last_key_pressed();
+		if (k == R_KEY_ESC) {
+			m->rebinding = false;
+		} else if (k != 0 && !(k >= R_KEY_F1 && k <= R_KEY_F12)) {
+			options_bind_key(m->sel, k);
+			options_save(base);
+			m->rebinding = false;
+			r_play_sound(g_scene.snd_menu);
+		}
+		return MA_NONE;
+	}
+
 	int n = screen_items(m);
 	if (n > 0) {
 		int was = m->sel;
@@ -131,7 +148,7 @@ enum menu_action menu_update(struct menu *m, const char *base)
 			return MA_NONE;                /* the title screen has nothing behind it */
 		if (m->scr == MS_PAUSE)
 			return MA_RESUME;
-		if (m->scr == MS_OPTIONS)
+		if (m->scr == MS_OPTIONS || m->scr == MS_CONTROLS)
 			options_save(base);
 		menu_pop(m);
 		return MA_NONE;
@@ -162,7 +179,21 @@ enum menu_action menu_update(struct menu *m, const char *base)
 		}
 		return MA_NONE;
 	case MS_OPTIONS:
-		if (m->sel == MENU_OPT_N - 1) {    /* Назад */
+		if (m->sel == 4) {                 /* Controls sub-menu */
+			menu_open(m, MS_CONTROLS, base);
+		} else if (m->sel == MENU_OPT_N - 1) {
+			options_save(base);
+			menu_pop(m);
+		}
+		return MA_NONE;
+	case MS_CONTROLS:
+		if (m->sel < ACT_COUNT) {
+			m->rebinding = true;
+		} else if (m->sel == ACT_COUNT) {  /* Reset Defaults */
+			options_reset_keys();
+			options_save(base);
+			r_play_sound(g_scene.snd_menu);
+		} else {                           /* Back */
 			options_save(base);
 			menu_pop(m);
 		}

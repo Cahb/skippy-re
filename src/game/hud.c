@@ -322,6 +322,28 @@ void hud_draw_menu(int sw, int sh, float ps, const struct menu *m, float t)
 		/* the rows aren't centred strings, so span the gloves across the column */
 		draw_gloves_span(cx, 190.0f * ps, gy + gh * 1.8f + m->sel * step, gh, ps);
 		break;
+	case MS_CONTROLS: {
+		float cgh = 17.0f * ps, cstep = 20.5f * ps;
+		float cy0 = sh * 0.5f - pw * 0.42f;
+		font2_text(g_scene.font2_tex, "Controls", cx, cy0, gh * 1.05f,
+		           (r_color){ 255, 210, 90, 255 }, 2);
+		float y0 = cy0 + gh * 1.35f;
+		for (int i = 0; i < ACT_COUNT; i++) {
+			float y = y0 + i * cstep;
+			bool hot = (m->sel == i);
+			menu_row(options_action_label(i), cx - 10 * ps, y, cgh, NULL, hot, 1, t, ps);
+			const char *kn = (hot && m->rebinding) ? "[ press key ]"
+			                                       : options_key_name(g_opts.keys[i]);
+			menu_row(kn, cx + 14 * ps, y, cgh, NULL, hot, 0, t, ps);
+		}
+		menu_row("Reset Defaults", cx, y0 + ACT_COUNT * cstep + 4 * ps, cgh, NULL,
+		         m->sel == ACT_COUNT, 2, t, ps);
+		menu_row("Back", cx, y0 + (ACT_COUNT + 1) * cstep + 6 * ps, cgh, NULL,
+		         m->sel == ACT_COUNT + 1, 2, t, ps);
+		if (m->sel < ACT_COUNT)
+			draw_gloves_span(cx, 185.0f * ps, y0 + m->sel * cstep, cgh, ps);
+		break;
+	}
 	case MS_LOAD:
 	case MS_SAVE: {
 		const unsigned *ec = g_scene.th_menu_color[m->scr == MS_LOAD ? THM_MC_LOAD_ENTRIES
