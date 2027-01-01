@@ -9,9 +9,43 @@
 #include <stdio.h>            /* snprintf */
 #include <string.h>            /* memset */
 
+void game_reset_script_sounds(struct game *g)
+{
+	g->intro_snd = -1;
+	g->script_snd_n = 0;
+}
+
+r_sound game_play_script_wave(struct game *g, const char *rel)
+{
+	if (!rel || !rel[0])
+		return -1;
+	if (g->intro_snd >= 0)
+		r_stop_sound(g->intro_snd);
+	for (int i = 0; i < g->script_snd_n; i++) {
+		if (strcmp(g->script_snd_path[i], rel) == 0) {
+			g->intro_snd = g->script_snd[i];
+			if (g->intro_snd >= 0)
+				r_play_sound(g->intro_snd);
+			return g->intro_snd;
+		}
+	}
+	char vp[1024];
+	r_sound s = asset_resolve(g->base, rel, vp, sizeof vp) ? r_load_sound(vp) : -1;
+	if (g->script_snd_n < JJS_MAX_WAVE) {
+		g->script_snd[g->script_snd_n] = s;
+		snprintf(g->script_snd_path[g->script_snd_n], JJS_WAVE_LEN, "%s", rel);
+		g->script_snd_n++;
+	}
+	g->intro_snd = s;
+	if (s >= 0)
+		r_play_sound(s);
+	return s;
+}
+
 /* load a live 3D menu/ending backdrop and its looping .jjs camera script. */
 static bool load_menu_backdrop(struct game *g, const char *scene_name, const char *script_rel)
 {
+	game_reset_script_sounds(g);
 	if (!load_scene_named(g->base, scene_name))
 		return false;
 	char sp[1024];
@@ -134,6 +168,7 @@ void game_enter_level(struct game *g, int idx, bool play_intro)
 	g->in_ending = false;
 	g->ending_entry = false;
 	g->gameover_entry = false;
+	game_reset_script_sounds(g);
 	load_scene(g->base, &g->man, idx);
 	audio_music_want(g->base, lvl.world);   /* world CD track (same world = no restart) */
 	level_enter_reset(g);
@@ -230,6 +265,7 @@ void game_jump_level(struct game *g, int idx)
 	g->in_ending = false;
 	g->ending_entry = false;
 	g->gameover_entry = false;
+	game_reset_script_sounds(g);
 	load_scene(g->base, &g->man, idx);
 	audio_music_want(g->base, lvl.world);
 	level_enter_reset(g);

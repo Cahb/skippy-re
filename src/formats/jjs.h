@@ -54,9 +54,12 @@ typedef struct {
 	float azimuth, elevation;                /* orbit angles (radians) */
 
 	/* audio: initwave fills a slot; playwave sets want_wave to that slot's path for one
-	 * frame (host plays it, then clears). */
+	 * frame (host plays it, then clears). "playwave <id> WAIT" sets wave_blocking until
+	 * the host calls jjs_wave_done() once playback finishes (RE FUN_0041dbe0/41d920). */
 	char  wave[JJS_MAX_WAVE][JJS_WAVE_LEN];
 	char  want_wave[JJS_WAVE_LEN];           /* "" = nothing to play this frame */
+	bool  want_wave_wait;                    /* true when this playwave carries WAIT */
+	bool  wave_blocking;                     /* PC blocked waiting for wave completion */
 } jjs_vm;
 
 /* parse a .jjs at an exact path. false on open/read failure. */
@@ -71,5 +74,8 @@ void jjs_seed(jjs_vm *vm, const float eye[3], const float look[3]);
  * kangaroo) — the orbit/observe target tracks it; pass NULL to hold the last target.
  * Loops forever if the script uses `again`; stops (done=true) on `break`. */
 void jjs_tick(jjs_vm *vm, float dt, const float actor_pos[3]);
+
+/* notify the VM that the blocking `playwave <id> WAIT` clip has finished (or failed to load). */
+void jjs_wave_done(jjs_vm *vm);
 
 #endif /* JJS_H */

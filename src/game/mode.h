@@ -65,9 +65,12 @@ struct game {
 	bool  start_menu;           /* splash exits into the live menu (vs straight to loading) */
 
 	/* scripted cinematics */
-	jjs_vm menu_vm, intro_vm;
-	bool   menu_vm_ok;
-	r_sound intro_snd;     /* the intro's narration wav — cut short if ENTER skips */
+	jjs_vm  menu_vm, intro_vm;
+	bool    menu_vm_ok;
+	r_sound intro_snd;     /* currently playing script wave — cut short on skip/exit */
+	r_sound script_snd[JJS_MAX_WAVE];             /* cached wave handles (cleared on scene load) */
+	char    script_snd_path[JJS_MAX_WAVE][JJS_WAVE_LEN];
+	int     script_snd_n;
 
 	/* orthogonal modifiers */
 	freecam fc;
@@ -123,5 +126,10 @@ void game_enter_menu(struct game *g);
 /* enter the post-victory ending celebration (RE FUN_00414df0: Final\JJ scene +
  * Final CD track + credits screen, falling back to DemoLevelForest if absent). */
 void game_enter_ending(struct game *g);
+
+/* clear cached .jjs script sound handles (must be called whenever r_unload_sounds runs)
+ * and play a .jjs `playwave` clip with handle deduplication (safe for looping menu scripts). */
+void    game_reset_script_sounds(struct game *g);
+r_sound game_play_script_wave(struct game *g, const char *rel);
 
 #endif /* GAME_MODE_H */

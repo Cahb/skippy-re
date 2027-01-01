@@ -147,23 +147,25 @@ static bool mode_update(struct game *g, float dt)
 		jjs_vm *vm = (g->mode == GM_MENU) ? &g->menu_vm : &g->intro_vm;
 		bool run = (g->mode == GM_MENU) ? g->menu_vm_ok : !g->intro_vm.done;
 		if (run) {
+			if (vm->wave_blocking && (g->intro_snd < 0 || !r_sound_playing(g->intro_snd)))
+				jjs_wave_done(vm);
 			float actor[3] = { sim.p.rx, sim.p.ry, sim.p.rz };
 			jjs_tick(vm, dt, actor);
-			if (g->mode == GM_INTRO && vm->want_wave[0]) {   /* narration voice line */
-				char vp[1024];
-				if (asset_resolve(g->base, vm->want_wave, vp, sizeof vp)) {
-					g->intro_snd = r_load_sound(vp);   /* remember it: ENTER-skip cuts it */
-					r_play_sound(g->intro_snd);
-				}
+			if (vm->want_wave[0]) {   /* playwave works in both GM_MENU and GM_INTRO */
+				r_sound s = game_play_script_wave(g, vm->want_wave);
+				if (vm->want_wave_wait && s < 0)
+					jjs_wave_done(vm);   /* missing wave: don't stall script */
 			}
 		}
 		if (g->mode == GM_MENU) {                    /* the real title menu / ending credits */
 			enum menu_action act = menu_update(&g->menu, g->base);
 			if (g->in_ending && g->menu.scr == MS_NONE) {
+				r_stop_sound(g->intro_snd);
 				game_enter_menu(g);          /* credits dismissed -> reload title menu */
 				return true;
 			}
 			if (act == MA_NEW_GAME) {
+				r_stop_sound(g->intro_snd);
 				sim.protect_t = 0.0f;
 				sim.enemy_freeze_t = 0.0f;
 				audio_music_reset();                 /* new run: world track from the top */
@@ -175,6 +177,7 @@ static bool mode_update(struct game *g, float dt)
 				return true;
 			}
 			if (act >= MA_LOAD_SLOT0 && act < MA_LOAD_SLOT0 + SAV_SLOTS) {
+				r_stop_sound(g->intro_snd);
 				sim.protect_t = 0.0f;
 				sim.enemy_freeze_t = 0.0f;
 				if (game_load_slot(g, act - MA_LOAD_SLOT0))

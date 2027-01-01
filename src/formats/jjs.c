@@ -155,46 +155,72 @@ static bool jjs_exec(jjs_vm *vm, const char *st)
 		vm->move_on = true;
 		return true;
 	} else if (!strcasecmp(kw, "observe")) {
-		/* RE (script_parse_command 0x41dbe0 + tick 0x41d920): the argument only
-		 * distinguishes 0 (script camera OFF, gameplay follow resumes) from non-0
-		 * (ON; also ends a spline -> back to orbit). There is NO actor tracking —
-		 * the look-at stays whatever gotoxyz/movetoxyz owns, so the observe 2/1
-		 * toggles around every move (Castle TimeBonus) never recenter on John. */
+		/* RE (script_parse_command 0x41dbe0 + tick 0x41d920):
+		 *   observe 0   -> explicit/spline camera mode (does NOT cancel active spline)
+		 *   observe 1/2 -> orbit mode (1=parked yaw, 2=auto-orbit), ends active spline.
+		 * Look-at stays whatever gotoxyz/movetoxyz set (no actor tracking). */
 		vm->observe = atoi(a);
-		vm->eye_explicit = false;
-		vm->spline_on = false;
+		if (vm->observe != 0) {
+			vm->eye_explicit = false;
+			vm->spline_on = false;
+		}
 	} else if (!strcasecmp(kw, "distance")) {
 		vm->dist_want = (float)atof(a);
 		if (vm->dist_want < 1.0f) vm->dist_want = 1.0f;
 	} else if (!strcasecmp(kw, "anglexyz")) {
-		/* extra orbit-angle offset: use the yaw component as an azimuth nudge. */
+		/* RE FUN_0041dbe0 (0x41e29a): parses 3 floats (rx,ry,rz) into +0x959..0x961
+		 * (dead branch in stock .jjs; apply yaw as an azimuth nudge). */
 		float p[3] = {0}; parse_floats(a, p, 3);
 		vm->azimuth += p[2] * JJS_DEG2RAD;
 	} else if (!strcasecmp(kw, "fromhere")) {
 		vm->loop_anchor = vm->pc;             /* pc already points past this stmt */
 	} else if (!strcasecmp(kw, "splinexyz")) {
-		/* explicit eye fly-through along a Bézier. NON-blocking: a following `wait`
-		 * holds the sequence while it animates (spline_dur ~ that wait). */
-		vm->spline_dur = (float)atof(a);      /* SECONDS of travel */
+		/* RE FUN_0041dbe0 (0x41e324) + FUN_00402330:
+		 *   splinexyz <dur_sec> <x,y,z> [<x,y,z> ...]
+		 * Duration is SECONDS (multiplied by 1000 to ms in Karoo.exe). Waypoints are
+		 * tokenized across both spaces/commas and newlines; Bernstein Bézier uses ONLY
+		 * the listed control points (no stale exp_pos prepend unless only 1 point given). */
+		char *endp = NULL;
+		vm->spline_dur = (float)strtod(a, &endp);
 		if (vm->spline_dur <= 0.0f) vm->spline_dur = 1.0f;
-		/* control points: seed from current eye, then every following x,y,z line */
-		vm->spline[0][0] = vm->exp_pos[0]; vm->spline[0][1] = vm->exp_pos[1]; vm->spline[0][2] = vm->exp_pos[2];
-		vm->spline_n = 1;
-		const char *nl = strchr(a, '\n');    /* waypoints start after the duration line */
-		while (nl && vm->spline_n < JJS_MAX_CTRL) {
-			const char *line = nl + 1;
+		const char *cur = endp ? endp : a;
+		vm->spline_n = 0;
+		while (*cur && vm->spline_n < JJS_MAX_CTRL) {
+			while (*cur && (isspace((unsigned char)*cur) || *cur == ','))
+				cur++;
+			if (!*cur)
+				break;
 			float p[3] = {0};
-			if (parse_floats(line, p, 3) == 3) {
-				map_xyz(p, vm->spline[vm->spline_n]);
-				vm->spline_n++;
+			int got = 0;
+			while (got < 3 && *cur) {
+				while (*cur && (isspace((unsigned char)*cur) || *cur == ','))
+					cur++;
+				if (!*cur || (!isdigit((unsigned char)*cur) && *cur != '-' && *cur != '+' && *cur != '.'))
+					break;
+				char *np = NULL;
+				p[got++] = (float)strtod(cur, &np);
+				if (!np || np == cur)
+					break;
+				cur = np;
 			}
-			nl = strchr(line, '\n');
+			if (got == 3)
+				map_xyz(p, vm->spline[vm->spline_n++]);
+			else
+				break;
+		}
+		if (vm->spline_n == 1) {
+			/* 1-point shorthand fallback: glide from current eye to that point */
+			memcpy(vm->spline[1], vm->spline[0], sizeof vm->spline[0]);
+			memcpy(vm->spline[0], vm->exp_pos, sizeof vm->spline[0]);
+			vm->spline_n = 2;
 		}
 		vm->spline_t = 0.0f;
 		vm->spline_on = vm->spline_n >= 2;
+		if (vm->spline_on)
+			memcpy(vm->exp_pos, vm->spline[0], sizeof vm->exp_pos);
 		vm->eye_explicit = true;
 	} else if (!strcasecmp(kw, "wait")) {
-		vm->wait_left = (float)atof(a);       /* SECONDS — the only blocker */
+		vm->wait_left = (float)atof(a);       /* SECONDS — blocks PC */
 		return vm->wait_left > 0.0f;
 	} else if (!strcasecmp(kw, "text")) {
 		while (*a == '\r' || *a == '\n')      /* body starts after the "text" line */
@@ -205,9 +231,18 @@ static bool jjs_exec(jjs_vm *vm, const char *st)
 		if (sscanf(a, "%127s %d", path, &slot) >= 2 && slot >= 0 && slot < JJS_MAX_WAVE)
 			snprintf(vm->wave[slot], JJS_WAVE_LEN, "%s", path);
 	} else if (!strcasecmp(kw, "playwave")) {
-		int slot = atoi(a);
-		if (slot >= 0 && slot < JJS_MAX_WAVE && vm->wave[slot][0])
+		/* RE FUN_0041dbe0 (0x41e6a5): `playwave <slot> [WAIT]` */
+		int slot = -1;
+		char extra[16] = {0};
+		int n = sscanf(a, "%d %15s", &slot, extra);
+		if (n >= 1 && slot >= 0 && slot < JJS_MAX_WAVE && vm->wave[slot][0]) {
 			snprintf(vm->want_wave, sizeof vm->want_wave, "%s", vm->wave[slot]);
+			if (n >= 2 && strcasecmp(extra, "WAIT") == 0) {
+				vm->want_wave_wait = true;
+				vm->wave_blocking = true;
+				return true;
+			}
+		}
 	} else if (!strcasecmp(kw, "again")) {
 		vm->pc = vm->loop_anchor;
 	} else if (!strcasecmp(kw, "break")) {
@@ -253,9 +288,15 @@ static void jjs_camera(jjs_vm *vm, const float actor_pos[3], float dt)
 	}
 }
 
+void jjs_wave_done(jjs_vm *vm)
+{
+	vm->wave_blocking = false;
+}
+
 void jjs_tick(jjs_vm *vm, float dt, const float actor_pos[3])
 {
 	vm->want_wave[0] = 0;
+	vm->want_wave_wait = false;
 	if (vm->done) {
 		jjs_camera(vm, actor_pos, dt);   /* keep framing after the script ends */
 		return;
@@ -293,7 +334,9 @@ void jjs_tick(jjs_vm *vm, float dt, const float actor_pos[3])
 
 	jjs_camera(vm, actor_pos, dt);   /* EVERY frame — waits/movetos below return early */
 
-	/* --- sequencing: `wait` and an in-flight `moveto` hold the program counter --- */
+	/* --- sequencing: `playwave WAIT`, `wait`, and an in-flight `moveto` hold the PC --- */
+	if (vm->wave_blocking)
+		return;
 	if (vm->wait_left > 0.0f) {
 		vm->wait_left -= dt;
 		if (vm->wait_left > 0.0f)
