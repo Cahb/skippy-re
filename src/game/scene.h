@@ -227,9 +227,14 @@ struct scene {
 	r_sound      snd_teleport;                /* teleporter warp (Teleporter) */
 	r_sound      snd_timeout, snd_lastsec;   /* global: time-up + final-10s per-second tick */
 	/* sustained state loops (original: DSBPLAY_LOOPING buffers), gapless streams
-	 * mixed each frame by audio_update_loops; -1 = theme has none (NONE). */
+	 * mixed each frame by audio_update_loops; -1 = theme has none (NONE).
+	 * Movers pool MOVER_LOOP_SLOTS streams so up to 3 simultaneous elevators,
+	 * platforms, or bridges play with independent 3D stereo pan and smooth gain. */
 	r_music      mus_slide, mus_ice, mus_glide;           /* player chute / ice run / paraglide */
-	r_music      mus_elevator, mus_platform, mus_bridge;  /* mover travel hums (Space, Egypt) */
+#define MOVER_LOOP_SLOTS 3
+	r_music      mus_elevator[MOVER_LOOP_SLOTS];          /* mover travel hums (Space, Egypt) */
+	r_music      mus_platform[MOVER_LOOP_SLOTS];
+	r_music      mus_bridge[MOVER_LOOP_SLOTS];
 	r_sound      snd_levelcomplete;          /* clapping when you enter the open exit */
 	r_sound      add_snd[11][3];             /* ADD01..ADD10, variants A/B/C (pickup + exit-open announce) */
 	r_tex        fx_star;                /* star3_32 sparkle (crystal glow + pickup burst) */

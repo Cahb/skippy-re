@@ -2,6 +2,7 @@
  * render loop and input stay there; everything that (re)builds a level lives here. */
 #include "game/scene.h"
 #include "game/assets.h"
+#include "game/audio.h"
 #include "game/fx.h"
 #include "formats/mdl.h"
 #include "formats/tga.h"
@@ -65,10 +66,17 @@ static void load_sounds(const char *b, const thm_theme *th)
 		g_scene.mus_ice = g_scene.mus_slide;
 	if (g_scene.mus_slide < 0)   /* and vice versa: no chute sound -> reuse the ice slip */
 		g_scene.mus_slide = g_scene.mus_ice;
-	g_scene.mus_glide    = load_theme_music(b, th, "MoveParagliding");
-	g_scene.mus_elevator = load_theme_music(b, th, "Elevator");       /* Space/Egypt only */
-	g_scene.mus_platform = load_theme_music(b, th, "Platform");
-	g_scene.mus_bridge   = load_theme_music(b, th, "Bridge");         /* Space only */
+	g_scene.mus_glide = load_theme_music(b, th, "MoveParagliding");
+	/* pool up to MOVER_LOOP_SLOTS streams per mover kind (skip slots 1..N-1 if theme has NONE) */
+	for (int s = 0; s < MOVER_LOOP_SLOTS; s++) {
+		g_scene.mus_elevator[s] = (s == 0 || g_scene.mus_elevator[0] >= 0)
+		                          ? load_theme_music(b, th, "Elevator") : -1;
+		g_scene.mus_platform[s] = (s == 0 || g_scene.mus_platform[0] >= 0)
+		                          ? load_theme_music(b, th, "Platform") : -1;
+		g_scene.mus_bridge[s]   = (s == 0 || g_scene.mus_bridge[0] >= 0)
+		                          ? load_theme_music(b, th, "Bridge") : -1;
+	}
+	audio_loops_reset();
 	g_scene.snd_bombtick = load_theme_sound(b, th, "BombTick");
 	g_scene.snd_explode  = load_theme_sound(b, th, "ExplosionBomb");
 	g_scene.snd_destruct = load_theme_sound(b, th, "DestructStart");     /* DestructField collapse */

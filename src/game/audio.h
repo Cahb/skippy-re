@@ -13,6 +13,8 @@ void audio_update_ambience(r_camera view);
  * by live sim state, and keep the bomb-fuse retrigger fed. Call once per frame;
  * `active` = gameplay running (false mutes everything: menu/pause/death). */
 void audio_update_loops(r_camera view, bool active);
+/* reset per-stream smooth gain/pan state and sticky mover assignments (on scene reload). */
+void audio_loops_reset(void);
 
 /* request background music by CDT name ("Main", a theme world, "GameOver", ...):
  * resolves the name through CDTracks/JJ.CDT to audio/TrackNN.wav and switches the

@@ -266,7 +266,7 @@ bool r_sound_playing(r_sound s) {
  * audible on a short clip (the ~1.5s fountain "cuts off + restarts"). Instead we hold
  * the whole clip as PCM and refill the stream by wrapping the read cursor modulo the
  * clip length: samples flow contiguously across the loop point, so it's truly gapless. */
-#define MAX_MUSIC   24   /* .leo ambience + the six state-loop streams */
+#define MAX_MUSIC   32   /* .leo ambience + state-loop streams + pooled mover hums */
 #define AMB_CHUNK   1024            /* frames fed per sub-buffer (matches stream buffer) */
 typedef struct {
     AudioStream stream;
