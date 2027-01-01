@@ -60,10 +60,17 @@ struct obj_submesh {
 	r_tex        env_tex;            /* Environment reflection layer (tex w/ Environment); -1 none */
 	struct mesh_anim anim;           /* Rotate/Oscillate/Pump/RandomYAngle */
 	r_vec3       pos;                /* Position offset, theme Y-up -> world (x,-z,y) */
-	bool         additive;           /* SrcBlend One -> glow layer (drawn in additive pass) */
+	bool         additive;           /* SrcBlend/DestBlend One -> glow layer (additive pass) */
 	bool         alpha;              /* theme "Alpha" (SrcAlpha) -> cutout (alpha-test in opaque pass) */
+	bool         nozwrite;           /* .thm "NoZWrite" (disable depth write for this submesh) */
+	bool         has_blend;          /* explicit SrcBlend/DestBlend specified in .thm */
+	unsigned char src_bf, dst_bf;    /* R_BF_* blend factors */
 	bool         prelit;             /* .thm "Lit" (D3DDP_DONOTLIGHT: pre-lit/fullbright) */
 	bool         specular;           /* .thm "Specular" highlight flag */
+	bool         nomovestates;       /* .thm "NoMoveStates" (free-run clip on wall-clock) */
+	bool         explode;            /* .thm "Explode" shatter parameters */
+	float        explode_spd;
+	r_vec3       explode_center;
 	/* looping vertex animation from the Model's own .ani (e.g. Egypt flying-carpet
 	 * flutter, tepisch.ani): loops [afirst, afirst+acount) at afps. acount<=1 = static. */
 	int          afirst, acount;
@@ -105,11 +112,14 @@ struct field_layer {
 	r_tex         tex;
 	unsigned char blend;      /* FL_* */
 	unsigned char cond;       /* THM_COND_NONE / _ACTIVE / _INACTIVE */
+	bool          nozwrite;   /* .thm NoZWrite */
+	bool          has_blend;  /* explicit SrcBlend/DestBlend */
+	unsigned char src_bf, dst_bf; /* R_BF_* */
 	float         turn;       /* UV spin rate (rad/ms) */
 	float         scroll[2];  /* UV pan rate (units/ms) */
 	float         pulse;      /* additive brightness pulse rate (rad/ms) */
 	float         wobble[3];  /* UV warp: speed, ampU, ampV */
-	float         flash[3];   /* exit self-flash (param 3 = the phase offset) */
+	float         flash[3];   /* exit Flash: [0]=scale [1]=rate(cyc/ms) [2]=dir_mode(1..4) */
 };
 struct field_stack { int n; struct field_layer l[6]; };
 
@@ -119,7 +129,6 @@ struct scene {
 	r_tex        tex_plate, tex_side, tex_exit;
 	r_tex        tex_shadow;             /* Textures\shadow.tga (or radial fallback) for blob shadows */
 	bool         john_noshadow, catcher_noshadow, thrower_noshadow;
-	bool         crystal_noshadow, bomb_noshadow;
 	bool         side_alpha;             /* Side is a theme-Alpha full-image cutout (Water SIDE64 vine curtain) */
 	float        thk;                    /* platform thickness (theme SideHeight) */
 	/* Environment Fog resolved from .thm (RE FUN_0040c110 0x40ed94..0x40efb7) */
@@ -138,11 +147,8 @@ struct scene {
 	par_system   destruct_fx_par;        /* DestructFieldFX (slot 14): crumb burst when a 0x0d tile collapses */
 	r_tex        destruct_fx_tex;        /* its sprite (e.g. Candy kruemel16); -1 = no DestructFieldFX */
 	int          destruct_fx_blend;      /* R_BLEND_ALPHA (kruemel is SrcAlpha) or ADD */
-	r_mesh       crystal_mesh;
-	r_tex        crystal_tex;
-	bool         crystal_prelit, crystal_specular;
+	struct obj_render crystal_obj;       /* Crystal (slot 19): gem mesh + Billboard glow + anim + Position */
 	r_color      crystal_color;          /* gem tint -> glow + pickup sparks (per theme) */
-	struct mesh_anim crystal_anim;       /* gem spin/bob from the theme (Rotate/Oscillate/RandomYAngle) */
 	/* CrystalFX: a notMovable spark bound to the gem, drawn attached at its animated
 	 * transform (not a world-pool emitter). Data-driven from the theme CrystalFX .par. */
 	r_tex        crystal_fx_tex;         /* its sprite (e.g. star3_32); -1 = no CrystalFX */
@@ -158,14 +164,13 @@ struct scene {
 	float        glue_wobble[3];         /* base goo's theme Wobble params: speed, ampU, ampV */
 	r_mesh       catcher_mesh;           /* enemy (theme slot 1, e.g. Forest frosch/frog) */
 	r_tex        catcher_tex;
-	bool         catcher_prelit, catcher_specular;
+	bool         catcher_prelit, catcher_specular, catcher_nomovestates;
+	bool         catcher_explode;
+	float        catcher_explode_spd;
+	r_vec3       catcher_explode_center;
 	int          catcher_frames;
 	ani_set      catcher_anim;
-	r_mesh       bomb_mesh;              /* Bomb model (slot 22) — live/flying bombs */
-	r_tex        bomb_tex;
-	bool         bomb_prelit, bomb_specular;
-	r_mesh       bomb_glow_mesh;         /* Bomb 2nd mesh (e.g. Space bomb01_gl) — additive "lasery" glow */
-	r_tex        bomb_glow_tex;
+	struct obj_render bomb_obj;          /* Bomb (slot 22): body + additive halo + Rotate + Explode */
 	struct obj_render obstacle_obj;      /* destructible rock (slot 33) on type-0x17 tiles (all sub-meshes) */
 	float        obstacle_shatter[JJM_MAX_DIM][JJM_MAX_DIM];  /* >0 = mid Explode shatter */
 	struct obj_render platform_obj;      /* horizontal mover (slot 7) */
@@ -179,6 +184,10 @@ struct scene {
 	bool         thrower_madd[THROWER_MAX_MESH];   /* additive glow layer */
 	bool         thrower_mprelit[THROWER_MAX_MESH];
 	bool         thrower_mspec[THROWER_MAX_MESH];
+	bool         thrower_mexplode[THROWER_MAX_MESH];
+	float        thrower_mexp_spd[THROWER_MAX_MESH];
+	r_vec3       thrower_mexp_cen[THROWER_MAX_MESH];
+	bool         thrower_nomovestates;
 	int          thrower_nmesh;
 	int          thrower_frames;         /* Kanone.mdl frame count (meshes share it) */
 	ani_set      thrower_anim;           /* Kanone.ani clips (WALK_FORWARD + stairs) */

@@ -9,7 +9,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef enum { PAR_GEN_NONE = 0, PAR_GEN_STD, PAR_GEN_CYLINDER } par_gen_kind;
+typedef enum {
+	PAR_GEN_NONE = 0, PAR_GEN_STD, PAR_GEN_CYLINDER, PAR_GEN_POINT, PAR_GEN_BOX
+} par_gen_kind;
 
 #define PAR_MAX_COLORS 8
 

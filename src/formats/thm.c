@@ -237,6 +237,11 @@ static void handle_leaf(pstate *P, const stmt *s) {
             m->pump = true;
             m->pump_p[0]=(float)atof(s->w[1]);
             m->pump_p[1]=(float)atof(s->w[s->n-1]);
+        } else if (ieq(kw,"Explode") && s->n>=7) {
+            /* RE FUN_0040c110 (0x40fb12) -> FUN_00438170/4381a0/4381d0:
+             *   Explode <spd_base> <spd_var> <fade_rate> <cx> <cy> <cz> */
+            m->explode = true;
+            for (int i=0;i<6;i++) m->explode_p[i]=(float)atof(s->w[i+1]);
         } else if (m->num_tex > 0) {
             if      (ieq(kw,"NoZWrite")) m->tex[m->num_tex-1].nozwrite = true;
             else if (ieq(kw,"NoShadow")) m->tex[m->num_tex-1].noshadow = true;

@@ -49,6 +49,8 @@ typedef struct {
     float osc[3];          /* Oscillate: [0]=amplitude [1]=speed [2]=phase offset */
     bool  pump;            /* has a "Pump" */
     float pump_p[2];       /* Pump: [0]=amplitude [1]=speed (scale pulse) */
+    bool  explode;         /* has an "Explode" (RE FUN_0040c110 0x40fb12) */
+    float explode_p[6];    /* Explode: [0]=spd_base [1]=spd_var [2]=fade_rate [3..5]=center(Y-up) */
     int  num_tex;
     thm_texture tex[THM_MAX_TEX];
 } thm_mesh;

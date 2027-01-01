@@ -105,12 +105,30 @@ static unsigned char field_brightness(const struct field_layer *l, float t)
 	return (unsigned char)(b * 255.0f);
 }
 
+static int leo_blend_factor(const char *s, int def)
+{
+	if (!s || !s[0]) return def;
+	if (strcasecmp(s, "zero") == 0)            return R_BF_ZERO;
+	if (strcasecmp(s, "one") == 0)             return R_BF_ONE;
+	if (strcasecmp(s, "srccolor") == 0)        return R_BF_SRCCOLOR;
+	if (strcasecmp(s, "invsrccolor") == 0)     return R_BF_INVSRCCOLOR;
+	if (strcasecmp(s, "srcalpha") == 0)        return R_BF_SRCALPHA;
+	if (strcasecmp(s, "invsrcalpha") == 0)     return R_BF_INVSRCALPHA;
+	if (strcasecmp(s, "destalpha") == 0)       return R_BF_DESTALPHA;
+	if (strcasecmp(s, "invdestalpha") == 0)    return R_BF_INVDESTALPHA;
+	if (strcasecmp(s, "destcolor") == 0)       return R_BF_DESTCOLOR;
+	if (strcasecmp(s, "invdestcolor") == 0)    return R_BF_INVDESTCOLOR;
+	if (strcasecmp(s, "srcalphasat") == 0)     return R_BF_SRCALPHASAT;
+	return def;
+}
+
 /* draw a tile stack's `want_blend` layers coplanar over the tile tops (called
  * inside the matching pass's depth-write-off bracket). Plank cells are covered
  * by draw_bridge_panes (per-bridge flow orientation); glue/destruct keep their
  * dedicated paths. */
 static void draw_tile_field_layers(int want_blend, float t)
 {
+	int pass_blend = (want_blend == FL_ADD) ? R_BLEND_ADD : R_BLEND_ALPHA;
 	for (int x = 0; x < lvl.dim_x; x++)
 		for (int y = 0; y < lvl.dim_y; y++) {
 			const jjm_tile *tl = &lvl.tiles[x][y];
@@ -123,13 +141,29 @@ static void draw_tile_field_layers(int want_blend, float t)
 				if (l->blend != want_blend || l->tex < 0
 				    || !field_cond_pass(l->cond, tt, tl))
 					continue;
-				unsigned char br = field_brightness(l, t);
-				r_draw_layer(l->tex, x + 0.5f, y + 0.5f,
-				             (float)tl->z_pos + 0.004f + 0.003f * li, 0.5f,
-				             l->turn * 1000.0f * t,
-				             l->scroll[0] * 1000.0f * t, l->scroll[1] * 1000.0f * t,
-				             l->wobble[0] * 1000.0f * t, l->wobble[1], l->wobble[2],
-				             (r_color){ br, br, br, 255 }, 0);
+				if (l->has_blend)
+					r_set_blend_func(l->src_bf, l->dst_bf);
+				float z = (float)tl->z_pos + 0.004f + 0.003f * li;
+				int fmode = (int)l->flash[2];
+				if (l->flash[0] > 0.0f && l->flash[1] > 0.0f
+				    && fmode >= 1 && fmode <= 4) {
+					/* RE FUN_004095f0 case 1 (0x40a842..0x40a960):
+					 * f = fmod(time_ms * rate, 1.0); s = f * scale */
+					float cyc = fmodf(t * 1000.0f * l->flash[1], 1.0f);
+					if (cyc < 0.0f) cyc += 1.0f;
+					r_draw_layer_flash(l->tex, x + 0.5f, y + 0.5f, z, 0.5f,
+					                   cyc * l->flash[0], fmode,
+					                   (r_color){ 255, 255, 255, 255 });
+				} else {
+					unsigned char br = field_brightness(l, t);
+					r_draw_layer(l->tex, x + 0.5f, y + 0.5f, z, 0.5f,
+					             l->turn * 1000.0f * t,
+					             l->scroll[0] * 1000.0f * t, l->scroll[1] * 1000.0f * t,
+					             l->wobble[0] * 1000.0f * t, l->wobble[1], l->wobble[2],
+					             (r_color){ br, br, br, 255 }, 0);
+				}
+				if (l->has_blend)
+					r_set_blend(pass_blend);
 			}
 		}
 }
@@ -140,11 +174,14 @@ static void draw_tile_field_layers(int want_blend, float t)
  * field, Candy = translucent alpha pane — same code, the blend picks the pass. */
 static void draw_bridge_panes(int want_blend, float t)
 {
+	int pass_blend = (want_blend == FL_ADD) ? R_BLEND_ADD : R_BLEND_ALPHA;
 	const struct field_stack *fs = &g_scene.tile_field[TT_PLANK];
 	for (int li = 0; li < fs->n; li++) {
 		const struct field_layer *l = &fs->l[li];
 		if (l->blend != want_blend || l->tex < 0)
 			continue;
+		if (l->has_blend)
+			r_set_blend_func(l->src_bf, l->dst_bf);
 		float rate = fabsf(l->scroll[0]) > fabsf(l->scroll[1]) ? l->scroll[0]
 		                                                       : l->scroll[1];
 		float flow = -rate * 1500.0f * t;   /* negative = outward toward the far end */
@@ -166,6 +203,8 @@ static void draw_bridge_panes(int want_blend, float t)
 				             (r_color){ br, br, br, 255 }, swap);
 			}
 		}
+		if (l->has_blend)
+			r_set_blend(pass_blend);
 	}
 }
 
@@ -251,7 +290,11 @@ static void draw_obj(const struct obj_render *o, r_vec3 pos, float base_yaw,
 		/* theme-Alpha sub-mesh (e.g. elevator): cut out transparent texels instead of
 		 * drawing them black — alpha-test in this opaque pass. */
 		bool at = !want_additive && sm->alpha;
+		bool nzw = !want_additive && sm->nozwrite;
+		bool custom_bf = want_additive && sm->has_blend;
 		if (at) r_alpha_test(1);
+		if (nzw) { r_flush(); r_depth_write(0); }
+		if (custom_bf) r_set_blend_func(sm->src_bf, sm->dst_bf);
 		if (!want_additive) set_mat(sm->prelit, sm->specular);
 		if (sm->acount > 1) {
 			/* looping vertex animation (e.g. the flying-carpet flutter): lerp between
@@ -264,6 +307,8 @@ static void draw_obj(const struct obj_render *o, r_vec3 pos, float base_yaw,
 			r_draw_mesh(sm->mesh, sm->tex, p, (r_vec3){ sc, sc, sc }, base_yaw + yaw);
 		}
 		if (!want_additive) r_set_material(false, false);
+		if (custom_bf) r_set_blend(R_BLEND_ADD);
+		if (nzw) { r_flush(); r_depth_write(1); }
 		if (at) r_alpha_test(0);
 	}
 	if (!want_additive)
@@ -312,14 +357,33 @@ static void leo_spline_pos(const leo_object *o, float t, float out[3])
 	         o->spline[(seg + 1) % m], o->spline[(seg + 2) % m], lu, out);
 }
 
+/* a .leo Model with ZERO/ZERO blend is intentionally invisible (audio-only anchor) */
+static bool leo_is_invisible(const leo_object *o)
+{
+	return strcasecmp(o->src, "zero") == 0 && strcasecmp(o->dst, "zero") == 0;
+}
+
+/* a .leo Model that wants blending (anything other than empty/NONE and not ZERO/ZERO) —
+ * e.g. butterflies, fish (SRCALPHA/INVSRCALPHA), or additive glows (ONE/ONE). */
+static bool leo_is_alpha(const leo_object *o)
+{
+	if (leo_is_invisible(o)) return false;
+	bool has_src = o->src[0] && strcasecmp(o->src, "none") != 0;
+	bool has_dst = o->dst[0] && strcasecmp(o->dst, "none") != 0;
+	return has_src || has_dst;
+}
+
 /* draw one .leo object at time t: animated (looped clip frame) if it has an ANI, else
  * static frame 0. A SPLINE_DYNAMIC prop moves along its loop (facing its travel dir);
- * otherwise yaw from rot.z at the entry's cell-centred world pos. */
+ * otherwise full Euler rot (rx,ry,rz) at the entry's cell-centred world pos. */
 static void leo_draw_one(const char *b, int i, float t)
 {
 	const leo_object *o = &g_scene.leo.objs[i];
+	if (leo_is_invisible(o))
+		return;
+	const float RAD2DEG = 180.0f / 3.14159265f;
 	r_vec3 wp = { o->pos[1] + 0.5f, o->pos[0] + 0.5f, o->pos[2] };
-	float yaw = o->rot[2] * (180.0f / 3.14159265f);
+	r_vec3 rot_deg = { o->rot[0] * RAD2DEG, o->rot[1] * RAD2DEG, o->rot[2] * RAD2DEG };
 	if (o->spline_n >= 2) {
 		float a[3], c[3];
 		leo_spline_pos(o, t, a);
@@ -327,27 +391,27 @@ static void leo_draw_one(const char *b, int i, float t)
 		wp = (r_vec3){ a[1] + 0.5f, a[0] + 0.5f, a[2] };
 		/* face travel direction. +90 is the mesh nose offset (raw nose = -Y, same as
 		 * JOHN_YAW); static props bake this into rot.z, the spline path must add it. */
-		yaw = atan2f(c[0] - a[0], c[1] - a[1]) * (180.0f / 3.14159265f) + 90.0f;
+		rot_deg = (r_vec3){ 0.0f, 0.0f, atan2f(c[0] - a[0], c[1] - a[1]) * RAD2DEG + 90.0f };
 	}
 	r_tex tx = tex_cached(b, o->tex);
-	bool prelit = o->lit || strcasecmp(o->src, "one") == 0;
+	bool custom_bf = leo_is_alpha(o);
+	bool is_add = strcasecmp(o->src, "one") == 0 || strcasecmp(o->dst, "one") == 0;
+	bool prelit = o->lit || is_add;
+	if (custom_bf)
+		r_set_blend_func(leo_blend_factor(o->src, R_BF_SRCALPHA),
+		                 leo_blend_factor(o->dst, R_BF_INVSRCALPHA));
 	set_mat(prelit, false);
 	if (g_scene.leo_amesh[i] >= 0 && g_scene.leo_acount[i] > 0) {
 		int fr = g_scene.leo_afirst[i] + (int)(t * g_scene.leo_afps[i]) % g_scene.leo_acount[i];
-		r_draw_mesh_frame(g_scene.leo_amesh[i], tx, wp, (r_vec3){ 1, 1, 1 }, yaw, fr);
+		r_draw_mesh_rot(g_scene.leo_amesh[i], tx, wp, (r_vec3){ 1, 1, 1 }, rot_deg, fr);
 	} else {
 		r_mesh m = mesh_cached(b, o->model);
 		if (m >= 0)
-			r_draw_mesh(m, tx, wp, (r_vec3){ 1, 1, 1 }, yaw);
+			r_draw_mesh_rot(m, tx, wp, (r_vec3){ 1, 1, 1 }, rot_deg, 0);
 	}
 	r_set_material(false, false);
-}
-
-/* a .leo Model that wants alpha blending (SRCALPHA/INVSRCALPHA) — e.g. the butterfly
- * and fish (32bpp cutout textures). Drawn in the transparent pass, not opaque. */
-static bool leo_is_alpha(const leo_object *o)
-{
-	return strcasecmp(o->src, "srcalpha") == 0 || strcasecmp(o->src, "invsrcalpha") == 0;
+	if (custom_bf)
+		r_set_blend(R_BLEND_ALPHA);
 }
 
 /* map a world sound position to (volume, pan) for the current camera: nearer =
@@ -375,6 +439,33 @@ int move_clip_for(const sim_player *e, const ani_set *A)
 	if (clip != ANI_WALK_FWD && !(A->clips[clip].present && A->clips[clip].count > 0))
 		clip = ANI_WALK_FWD;
 	return clip;
+}
+
+/* Free-run loop for .thm "NoMoveStates" creatures (RE FUN_004095f0 0x5b1 -> clip 0x14 =
+ * ANI_WALK_FWD looped continuously on wall-clock time regardless of movement state). */
+static void anim_freerun_pair(const ani_set *A, int nframes, float time_s,
+                              int *fa, int *fb, float *t)
+{
+	int first = 0, count = nframes > 0 ? nframes : 1;
+	float fps = 12.0f;
+	const ani_clip *c = &A->clips[ANI_WALK_FWD];
+	if (!(c->present && c->count > 0)) {
+		c = NULL;
+		for (int i = 0; i < ANI_NUM_CLIPS; i++)
+			if (A->clips[i].present && A->clips[i].count > 0) { c = &A->clips[i]; break; }
+	}
+	if (c) {
+		first = c->first;
+		count = c->count;
+		fps = c->fps > 0.0f ? c->fps : 12.0f;
+	}
+	if (count <= 1) { *fa = first; *fb = first; *t = 0.0f; return; }
+	float f = fmodf(time_s * fps, (float)count);
+	if (f < 0.0f) f += (float)count;
+	int ia = (int)f;
+	*fa = first + ia;
+	*fb = first + (ia + 1) % count;
+	*t = f - (float)ia;
 }
 
 /* frame pair + lerp weight for entity `e`'s clip within anim set A. The clip is
@@ -536,10 +627,16 @@ static void draw_world_tiles(const struct render_frame *rf)
 				if (!sim.obstacle_gone[x][y])
 					draw_obj(&g_scene.obstacle_obj, (r_vec3){ x + 0.5f, y + 0.5f, h },
 					         0.0f, rf->t, tile_seed(x, y), false);
-				else if (g_scene.obstacle_shatter[x][y] > 0.0f)   /* shatter the primary mesh */
-					r_draw_mesh_shatter(g_scene.obstacle_obj.sm[0].mesh, g_scene.obstacle_obj.sm[0].tex,
-					                    (r_vec3){x + 0.5f, y + 0.5f, h}, (r_vec3){1, 1, 1}, 0.0f, 0,
-					                    1.0f - g_scene.obstacle_shatter[x][y] / 0.6f);
+				else if (g_scene.obstacle_shatter[x][y] > 0.0f) {   /* shatter the primary mesh */
+					const struct obj_submesh *osm = &g_scene.obstacle_obj.sm[0];
+					set_mat(osm->prelit, osm->specular);
+					r_draw_mesh_shatter_ex(osm->mesh, osm->tex,
+					                       (r_vec3){x + 0.5f, y + 0.5f, h}, (r_vec3){1, 1, 1}, 0.0f, 0,
+					                       1.0f - g_scene.obstacle_shatter[x][y] / 0.6f,
+					                       osm->explode ? osm->explode_spd : 1.5f,
+					                       osm->explode_center, osm->explode);
+					r_set_material(false, false);
+				}
 			}
 			/* jumppad (type 0x0e): its jello mesh sits on the floor tile */
 			if (t->type == TT_JUMPPAD && g_scene.jumppad_obj.n > 0)
@@ -651,24 +748,26 @@ static void draw_john(const struct render_frame *rf)
 	}
 }
 
-	/* ---- live bombs: the bomb model rides its tile while fusing; at detonation
-	 * (fuse >= 2s) it vanishes and the explosion FX takes over. No spin. ---- */
+	/* ---- live bombs: unified via bomb_obj (spin/offset/glow come from .thm) ---- */
 static void draw_bombs(const struct render_frame *rf)
 {
-	bool space_theme = strcasecmp(lvl.world, "Space") == 0;
-	float bomb_yaw = space_theme ? rf->t * 90.0f : 0.0f;   /* Space bombs spin */
-	if (g_scene.bomb_mesh >= 0) {
-		set_mat(g_scene.bomb_prelit, g_scene.bomb_specular);
-		for (int i = 0; i < sim.num_bombs; i++) {
-			const sim_bomb *b = &sim.bombs[i];
-			if (b->fuse < 2.0f)   /* whole bomb while fusing */
-				r_draw_mesh(g_scene.bomb_mesh, g_scene.bomb_tex, (r_vec3){ b->rx, b->ry, b->rz },
-				            (r_vec3){ 1, 1, 1 }, bomb_yaw);
-			else                  /* detonated: the bomb model bursts into its triangles */
-				r_draw_mesh_shatter(g_scene.bomb_mesh, g_scene.bomb_tex, (r_vec3){ b->rx, b->ry, b->rz },
-				                    (r_vec3){ 1, 1, 1 }, 0.0f, 0, (b->fuse - 2.0f) / 0.6f);
+	if (g_scene.bomb_obj.n <= 0)
+		return;
+	const struct obj_submesh *bsm = &g_scene.bomb_obj.sm[0];
+	for (int i = 0; i < sim.num_bombs; i++) {
+		const sim_bomb *b = &sim.bombs[i];
+		r_vec3 bp = { b->rx, b->ry, b->rz };
+		if (b->fuse < 2.0f) {   /* whole bomb while fusing */
+			draw_obj(&g_scene.bomb_obj, bp, 0.0f, rf->t, (unsigned)(i * 2654435761u), false);
+		} else if (bsm->mesh >= 0) {   /* detonated: bursts into its triangles */
+			set_mat(bsm->prelit, bsm->specular);
+			r_draw_mesh_shatter_ex(bsm->mesh, bsm->tex,
+			                       (r_vec3){ bp.x + bsm->pos.x, bp.y + bsm->pos.y, bp.z + bsm->pos.z },
+			                       (r_vec3){ 1, 1, 1 }, 0.0f, 0, (b->fuse - 2.0f) / 0.6f,
+			                       bsm->explode ? bsm->explode_spd : 1.5f,
+			                       bsm->explode_center, bsm->explode);
+			r_set_material(false, false);
 		}
-		r_set_material(false, false);
 	}
 }
 
@@ -731,50 +830,68 @@ static void draw_tile_models_opaque(const struct render_frame *rf)
 		}
 }
 
-	/* ---- enemies (catchers): WALK synced to movement, TURN to turns, else rest ---- */
-static void draw_enemies(void)
+	/* ---- enemies (catchers): WALK synced to movement, TURN to turns, else rest
+	 * (or continuous wall-clock loop when .thm declares NoMoveStates) ---- */
+static void draw_enemies(const struct render_frame *rf)
 {
-	if (g_scene.catcher_mesh >= 0) {
+	if (g_scene.catcher_mesh >= 0 || g_scene.thrower_nmesh > 0) {
 		for (int i = 0; i < sim.num_enemies; i++) {
 			const sim_player *e = &sim.enemies[i];
 			if (e->removed)                       /* bombed enemy: gone for good */
 				continue;
 			if (e->is_thrower) {                  /* thrower: base+barrel cannon, Kanone.ani hop */
 				r_vec3 tp = { e->rx, e->ry, e->rz + g_scene.thrower_off_z };   /* Space robot floats */
-				int clip = e->launching ? ANI_JUMP    /* airborne off a jump-pad */
-				         : e->falling   ? ANI_FALL
-				         : e->moving  ? move_clip_for(e, &g_scene.thrower_anim)
-				         : e->turning ? (e->turn_dir > 0 ? ANI_TURN_RIGHT : ANI_TURN_LEFT)
-				                      : -1;
 				int tfa, tfb;
 				float tt;
-				anim_frame_pair(&g_scene.thrower_anim, clip, e, &tfa, &tfb, &tt);
+				if (g_scene.thrower_nomovestates) {
+					anim_freerun_pair(&g_scene.thrower_anim, g_scene.thrower_frames,
+					                  rf->t + i * 0.37f, &tfa, &tfb, &tt);
+				} else {
+					int clip = e->launching ? ANI_JUMP    /* airborne off a jump-pad */
+					         : e->falling   ? ANI_FALL
+					         : e->moving  ? move_clip_for(e, &g_scene.thrower_anim)
+					         : e->turning ? (e->turn_dir > 0 ? ANI_TURN_RIGHT : ANI_TURN_LEFT)
+					                      : -1;
+					anim_frame_pair(&g_scene.thrower_anim, clip, e, &tfa, &tfb, &tt);
+				}
 				float st = e->dying_t > 0.0f ? 1.0f - e->dying_t / 0.6f : 0.0f;
 				for (int m = 0; m < g_scene.thrower_nmesh; m++) {
 					if (g_scene.thrower_mesh[m] < 0 || g_scene.thrower_madd[m])   /* glow layers: skip opaque pass */
 						continue;
 					set_mat(g_scene.thrower_mprelit[m], g_scene.thrower_mspec[m]);
 					if (e->dying_t > 0.0f)
-						r_draw_mesh_shatter(g_scene.thrower_mesh[m], g_scene.thrower_mtex[m], tp, (r_vec3){1,1,1}, e->yaw_deg, tfa, st);
+						r_draw_mesh_shatter_ex(g_scene.thrower_mesh[m], g_scene.thrower_mtex[m], tp,
+						                       (r_vec3){1,1,1}, e->yaw_deg, tfa, st,
+						                       g_scene.thrower_mexplode[m] ? g_scene.thrower_mexp_spd[m] : 1.5f,
+						                       g_scene.thrower_mexp_cen[m], g_scene.thrower_mexplode[m]);
 					else
 						r_draw_mesh_lerp(g_scene.thrower_mesh[m], g_scene.thrower_mtex[m], tp, (r_vec3){1,1,1}, e->yaw_deg, tfa, tfb, tt);
 				}
 				continue;
 			}
-			int clip = e->glue_t > 0.0f ? ANI_GLUE
-			         : e->launching ? ANI_JUMP    /* airborne off a jump-pad */
-			         : e->falling   ? ANI_FALL
-			         : e->moving  ? move_clip_for(e, &g_scene.catcher_anim)
-			         : e->turning ? (e->turn_dir > 0 ? ANI_TURN_RIGHT : ANI_TURN_LEFT)
-			                      : -1;
+			if (g_scene.catcher_mesh < 0)
+				continue;
 			int efa, efb;
 			float et;
-			anim_frame_pair(&g_scene.catcher_anim, clip, e, &efa, &efb, &et);
+			if (g_scene.catcher_nomovestates) {
+				anim_freerun_pair(&g_scene.catcher_anim, g_scene.catcher_frames,
+				                  rf->t + i * 0.37f, &efa, &efb, &et);
+			} else {
+				int clip = e->glue_t > 0.0f ? ANI_GLUE
+				         : e->launching ? ANI_JUMP    /* airborne off a jump-pad */
+				         : e->falling   ? ANI_FALL
+				         : e->moving  ? move_clip_for(e, &g_scene.catcher_anim)
+				         : e->turning ? (e->turn_dir > 0 ? ANI_TURN_RIGHT : ANI_TURN_LEFT)
+				                      : -1;
+				anim_frame_pair(&g_scene.catcher_anim, clip, e, &efa, &efb, &et);
+			}
 			set_mat(g_scene.catcher_prelit, g_scene.catcher_specular);
 			if (e->dying_t > 0.0f) {   /* Explode FX: mesh flies apart into its triangles */
 				float st = 1.0f - e->dying_t / 0.6f;   /* 0 -> 1 */
-				r_draw_mesh_shatter(g_scene.catcher_mesh, g_scene.catcher_tex, (r_vec3){e->rx, e->ry, e->rz},
-				                    (r_vec3){1, 1, 1}, e->yaw_deg, efa, st);
+				r_draw_mesh_shatter_ex(g_scene.catcher_mesh, g_scene.catcher_tex,
+				                       (r_vec3){e->rx, e->ry, e->rz}, (r_vec3){1, 1, 1}, e->yaw_deg, efa, st,
+				                       g_scene.catcher_explode ? g_scene.catcher_explode_spd : 1.5f,
+				                       g_scene.catcher_explode_center, g_scene.catcher_explode);
 			} else {
 				r_draw_mesh_lerp(g_scene.catcher_mesh, g_scene.catcher_tex, (r_vec3){e->rx, e->ry, e->rz},
 				                 (r_vec3){1, 1, 1}, e->yaw_deg, efa, efb, et);
@@ -919,7 +1036,7 @@ static void draw_shadows(const struct render_frame *rf)
 		}
 	}
 
-	if (!g_scene.bomb_noshadow)
+	if (g_scene.bomb_obj.n > 0 && !g_scene.bomb_obj.noshadow)
 		for (int i = 0; i < sim.num_bombs; i++) {
 			const sim_bomb *b = &sim.bombs[i];
 			if (b->fuse < 2.0f)
@@ -934,11 +1051,12 @@ static void draw_shadows(const struct render_frame *rf)
 					continue;
 				float h = (float)lvl.tiles[x][y].z_pos;
 				if (pk == PU_CRYSTAL) {
-					if (g_scene.crystal_mesh >= 0 && !g_scene.crystal_noshadow) {
+					if (g_scene.crystal_obj.n > 0 && !g_scene.crystal_obj.noshadow) {
 						float yaw, bob, sc;
-						mesh_anim_eval(&g_scene.crystal_anim, rf->t,
+						const struct obj_submesh *csm = &g_scene.crystal_obj.sm[0];
+						mesh_anim_eval(&csm->anim, rf->t,
 						               tile_seed(x, y), &yaw, &bob, &sc);
-						draw_shadow_blob(x + 0.5f, y + 0.5f, h + 0.25f + bob, 0.28f, 125.0f);
+						draw_shadow_blob(x + 0.5f, y + 0.5f, h + csm->pos.z + bob, 0.28f, 125.0f);
 					}
 				} else if (pk >= 5 && pk < 16 && g_scene.pickup_obj[pk].n > 0) {
 					if (!g_scene.pickup_obj[pk].noshadow)
@@ -1026,20 +1144,15 @@ static void draw_transparent(const char *base, const struct render_frame *rf)
 		r_flush();
 		r_depth_write(1);
 	}
-	if (g_scene.crystal_mesh >= 0) {
-		set_mat(g_scene.crystal_prelit, g_scene.crystal_specular);
+	if (g_scene.crystal_obj.n > 0) {
 		for (int x = 0; x < lvl.dim_x; x++)
 			for (int y = 0; y < lvl.dim_y; y++) {
 				if (sim_pickup_at(&sim, x, y) != PU_CRYSTAL)
 					continue;
 				float h = (float)lvl.tiles[x][y].z_pos;
-				float yaw, bob, sc;   /* data-driven spin/bob from the theme (Rotate/Oscillate/RandomYAngle) */
-				mesh_anim_eval(&g_scene.crystal_anim, rf->t,
-				               tile_seed(x, y), &yaw, &bob, &sc);
-				r_vec3 cpos = { x + 0.5f, y + 0.5f, h + 0.25f + bob };
-				r_draw_mesh(g_scene.crystal_mesh, g_scene.crystal_tex, cpos, (r_vec3){ sc, sc, sc }, yaw);
+				draw_obj(&g_scene.crystal_obj, (r_vec3){ x + 0.5f, y + 0.5f, h },
+				         0.0f, rf->t, tile_seed(x, y), false);
 			}
-		r_set_material(false, false);
 	}
 	/* transparent .leo props: butterflies, fish, rays — 32bpp cutout textures whose
 	 * alpha we ignored in the opaque pass (hence the black box). Alpha-blended here
@@ -1054,30 +1167,33 @@ static void draw_transparent(const char *base, const struct render_frame *rf)
 
 static void draw_additive_fx(const struct render_frame *rf)
 {
-	/* Space bombs spin. draw_bombs' bomb_yaw local does not cross into this pass, so
-	 * recompute the identical deterministic value from lvl.world + rf->t. */
-	float bomb_yaw = strcasecmp(lvl.world, "Space") == 0 ? rf->t * 90.0f : 0.0f;
-	/* CrystalFX spark: the theme's notMovable crystal particle system, bound to the gem
-	 * — one static additive sprite at the gem's centre, riding its bob (drawn just toward
-	 * the camera so it glows from within the depth-writing gem). Sprite/colour/size/height
-	 * are all the .par's; no invented animation. (A subtle pulse looked fine too and may
-	 * turn out to be a real .par over-life ramp or the notMovable `N` flag — see notes.) */
-	if (g_scene.crystal_fx_tex >= 0)
+	/* Crystal additive layers (Billboard glow sprites like Forest licht01, Environment
+	 * reflection shine, and additive sub-meshes) + CrystalFX bound spark. */
+	if (g_scene.crystal_obj.n > 0 || g_scene.crystal_obj.nbb > 0 || g_scene.crystal_fx_tex >= 0)
 		for (int x = 0; x < lvl.dim_x; x++)
 			for (int y = 0; y < lvl.dim_y; y++) {
 				if (sim_pickup_at(&sim, x, y) != PU_CRYSTAL)
 					continue;
 				float h = (float)lvl.tiles[x][y].z_pos;
-				float yaw, bob, sc;   /* same theme anim as the gem, so the spark rides it */
-				mesh_anim_eval(&g_scene.crystal_anim, rf->t,
-				               tile_seed(x, y), &yaw, &bob, &sc);
-				r_vec3 gc = { x + 0.5f, y + 0.5f, h + 0.25f + bob + g_scene.crystal_fx_up };
-				float dx = rf->view.pos.x - gc.x, dy = rf->view.pos.y - gc.y, dz = rf->view.pos.z - gc.z;
-				float dl = sqrtf(dx * dx + dy * dy + dz * dz);
-				if (dl > 1e-4f) { dx /= dl; dy /= dl; dz /= dl; }
-				r_draw_billboard(g_scene.crystal_fx_tex,
-				                 (r_vec3){ gc.x + dx * 0.20f, gc.y + dy * 0.20f, gc.z + dz * 0.20f },
-				                 g_scene.crystal_fx_size, g_scene.crystal_fx_col);
+				unsigned seed = tile_seed(x, y);
+				draw_obj(&g_scene.crystal_obj, (r_vec3){ x + 0.5f, y + 0.5f, h },
+				         0.0f, rf->t, seed, true);
+				if (g_scene.crystal_fx_tex >= 0) {
+					float yaw, bob = 0.0f, sc;
+					float cz = 0.25f;
+					if (g_scene.crystal_obj.n > 0) {
+						const struct obj_submesh *csm = &g_scene.crystal_obj.sm[0];
+						mesh_anim_eval(&csm->anim, rf->t, seed, &yaw, &bob, &sc);
+						cz = csm->pos.z;
+					}
+					r_vec3 gc = { x + 0.5f, y + 0.5f, h + cz + bob + g_scene.crystal_fx_up };
+					float dx = rf->view.pos.x - gc.x, dy = rf->view.pos.y - gc.y, dz = rf->view.pos.z - gc.z;
+					float dl = sqrtf(dx * dx + dy * dy + dz * dz);
+					if (dl > 1e-4f) { dx /= dl; dy /= dl; dz /= dl; }
+					r_draw_billboard(g_scene.crystal_fx_tex,
+					                 (r_vec3){ gc.x + dx * 0.20f, gc.y + dy * 0.20f, gc.z + dz * 0.20f },
+					                 g_scene.crystal_fx_size, g_scene.crystal_fx_col);
+				}
 			}
 	/* pickup additive layer (Billboard glow flares + Environment reflection shine): the
 	 * additive pass of the same generic drawer used for their meshes in the opaque pass. */
@@ -1146,14 +1262,14 @@ static void draw_additive_fx(const struct render_frame *rf)
 			r_draw_billboard(g_scene.fx_star, (r_vec3){ b->rx, b->ry, b->rz + 0.4f }, fl,
 			                 (r_color){ 255, 210, 120, 255 });
 		}
-	/* Space bomb glow: the additive halo mesh (bomb01_gl), spinning with the bomb. */
-	if (g_scene.bomb_glow_mesh >= 0)
+	/* Bomb additive sub-meshes + billboards (e.g. Space bomb01_gl spinning halo) */
+	if (g_scene.bomb_obj.n > 0 || g_scene.bomb_obj.nbb > 0)
 		for (int i = 0; i < sim.num_bombs; i++) {
 			const sim_bomb *b = &sim.bombs[i];
 			if (b->fuse >= 2.0f)
 				continue;
-			r_draw_mesh(g_scene.bomb_glow_mesh, g_scene.bomb_glow_tex, (r_vec3){ b->rx, b->ry, b->rz },
-			            (r_vec3){ 1, 1, 1 }, bomb_yaw);
+			draw_obj(&g_scene.bomb_obj, (r_vec3){ b->rx, b->ry, b->rz },
+			         0.0f, rf->t, (unsigned)(i * 2654435761u), true);
 		}
 	/* Space thrower headlight: the additive light-rays sub-mesh (a forward beam glow),
 	 * drawn here in the additive pass — it's the mesh skipped by the opaque draw. */
@@ -1225,7 +1341,7 @@ void render_scene_3d(const char *base, const struct render_frame *rf,
 	draw_tile_models_opaque(rf);
 
 	/* ---- enemies (catchers/throwers) ---- */
-	draw_enemies();
+	draw_enemies(rf);
 
 	/* ---- extra 3D .leo objects opaque ---- */
 	draw_leo_opaque(base, rf);

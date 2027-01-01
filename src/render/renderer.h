@@ -91,9 +91,14 @@ void r_draw_skybox(const r_tex faces[6]);
 void r_draw_mesh(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg); /* yaw about world up (Z); frame 0 */
 /* draw a specific animation frame (clamped to the mesh's frame count) */
 void r_draw_mesh_frame(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg, int frame);
+/* draw a mesh with full Euler rotation (deg: rx, ry, rz applied Rz*Ry*Rx) for tilted .leo props */
+void r_draw_mesh_rot(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, r_vec3 rot_deg, int frame);
 /* explode a mesh into its own triangles (theme Explode FX); t: 0=whole -> 1=gone */
 void r_draw_mesh_shatter(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg,
                          int frame, float t);
+/* explode with explicit .thm Explode spread speed and optional model-space center */
+void r_draw_mesh_shatter_ex(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg,
+                            int frame, float t, float spread, r_vec3 center, bool use_center);
 /* draw a mesh with sphere-mapped UVs from the view-space vertex normals (theme
  * Environment reflection): a metallic shine that tracks the camera + the model's spin.
  * Interpolates frames fa..fb by t (pass fa=fb=0,t=0 for a static mesh) so it rides an
@@ -112,6 +117,13 @@ void r_begin_transparent(void);
  * is on (i.e. after r_begin_transparent). Reset to R_BLEND_ALPHA before 2D/HUD. */
 enum { R_BLEND_ALPHA = 0, R_BLEND_ADD };
 void r_set_blend(int mode);
+/* arbitrary D3DBLEND-compatible SrcBlend/DestBlend factors (for .thm / .leo pairs) */
+enum {
+	R_BF_ZERO = 0, R_BF_ONE, R_BF_SRCCOLOR, R_BF_INVSRCCOLOR,
+	R_BF_SRCALPHA, R_BF_INVSRCALPHA, R_BF_DESTALPHA, R_BF_INVDESTALPHA,
+	R_BF_DESTCOLOR, R_BF_INVDESTCOLOR, R_BF_SRCALPHASAT
+};
+void r_set_blend_func(int src, int dst);
 /* toggle depth writes (test stays on). Disable for additive glow/particles so
  * their transparent quads don't box-clip each other via the depth buffer. */
 void r_depth_write(int on);
@@ -144,6 +156,10 @@ void r_draw_tile_wobble(r_tex tex, float cx, float cy, float z, float half,
 void r_draw_layer(r_tex tex, float cx, float cy, float z, float half,
                   float turn, float uoff, float voff,
                   float wob_t, float wob_au, float wob_av, r_color c, int swap);
+/* theme "Flash" UV-converging quad (RE FUN_004095f0 case 1, 0x40a842..0x40a960):
+ * s = fmod(time_ms * rate, 1) * scale; dir_mode 1=H, 2=V, 3=diag1, 4=diag2. */
+void r_draw_layer_flash(r_tex tex, float cx, float cy, float z, float half,
+                        float s, int dir_mode, r_color c);
 void r_draw_box(r_vec3 center, r_vec3 size, r_color fill);       /* debug tile geom */
 void r_draw_box_wires(r_vec3 center, r_vec3 size, r_color line);
 /* a floating platform tile: top face uses `top` texture, exposed side faces use
