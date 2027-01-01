@@ -153,8 +153,8 @@ static void handle_leaf(pstate *P, const stmt *s) {
         } else if (ieq(kw,"Speed") && s->n >= 2) {
             cpy(P->out->bonus_tex[THM_BONUS_SPEED], THM_PATH, s->w[1]);
         } else if (ieq(kw,"HUDTextColors") && s->n >= 2) {
-            P->out->hud_text_color[0] = (unsigned)strtoul(s->w[1], NULL, 16);
-            P->out->hud_text_color[1] = (unsigned)strtoul(s->n >= 3 ? s->w[2] : s->w[1], NULL, 16);
+            P->out->hud_text_color[0] = (unsigned)strtoul(s->w[1], NULL, 16) & 0xffffffu;
+            P->out->hud_text_color[1] = (unsigned)strtoul(s->n >= 3 ? s->w[2] : s->w[1], NULL, 16) & 0xffffffu;
         } else if ((kw[0] == 'M' || kw[0] == 'm') && s->n >= 3) {
             static const struct { const char *kw; int idx; } MC[] = {
                 { "MenuNewGameTextColors",           THM_MC_NEWGAME },
@@ -166,15 +166,51 @@ static void handle_leaf(pstate *P, const stmt *s) {
                 { "MenuLoadGameEntriesTextColors",   THM_MC_LOAD_ENTRIES },
                 { "MenuSaveGameEntriesTextColors",   THM_MC_SAVE_ENTRIES },
                 { "MenuHighscoresEntriesTextColors", THM_MC_HS_ENTRIES },
+                { "MenuOptionsControlTextColors",    THM_MC_OPT_CONTROL },
+                { "MenuOptionsVideoTextColors",      THM_MC_OPT_VIDEO },
+                { "MenuOptionsAudioTextColors",      THM_MC_OPT_AUDIO },
+                { "MenuControlEntriesTextColors",    THM_MC_CTRL_ENTRIES },
+                { "MenuControlCameraTextColors",     THM_MC_CTRL_CAMERA },
+                { "MenuVideoReflectionTextColors",   THM_MC_VID_REFLECTION },
+                { "MenuVideoShadowTextColors",       THM_MC_VID_SHADOW },
+                { "MenuVideoHighlightTextColors",    THM_MC_VID_HIGHLIGHT },
+                { "MenuVideoParticleTextColors",     THM_MC_VID_PARTICLE },
+                { "MenuAudio3DSoundTextColors",      THM_MC_AUD_3DSOUND },
+                { "MenuAudioSoundVolTextColors",     THM_MC_AUD_SOUNDVOL },
+                { "MenuAudioCDMusicTextColors",      THM_MC_AUD_CDMUSIC },
+                { "MenuAudioCDVolTextColors",        THM_MC_AUD_CDVOL },
+                { "MenuSummaryEntriesTextColors",    THM_MC_SUM_ENTRIES },
+                { "MenuSummaryNextTextColors",       THM_MC_SUM_NEXT },
+                { "MenuSummarySaveTextColors",       THM_MC_SUM_SAVE },
             };
             for (size_t i = 0; i < sizeof MC / sizeof MC[0]; i++)
                 if (ieq(kw, MC[i].kw)) {
-                    P->out->menu_color[MC[i].idx][0] = (unsigned)strtoul(s->w[1], NULL, 16);
-                    P->out->menu_color[MC[i].idx][1] = (unsigned)strtoul(s->w[2], NULL, 16);
+                    P->out->menu_color[MC[i].idx][0] = (unsigned)strtoul(s->w[1], NULL, 16) & 0xffffffu;
+                    P->out->menu_color[MC[i].idx][1] = (unsigned)strtoul(s->w[2], NULL, 16) & 0xffffffu;
                     break;
                 }
         } else if (ieq(kw,"SideHeight") && s->n >= 2) {
             P->out->side_height = (float)atof(s->w[1]);
+        } else if (ieq(kw,"Fog") && s->n >= 2) {
+            /* RE FUN_0040c110 (0x40ed94..0x40efb7):
+             *   Fog none   [<density> <hex>]
+             *   Fog exp    <density> <hex>
+             *   Fog exp2   <density> <hex>
+             *   Fog linear <start> <end> <hex>
+             * Color is D3DCOLOR hex (AARRGGBB or RRGGBB); store low 24-bit RGB. */
+            int mode = THM_FOG_NONE;
+            if      (ieq(s->w[1],"exp"))    mode = THM_FOG_EXP;
+            else if (ieq(s->w[1],"exp2"))   mode = THM_FOG_EXP2;
+            else if (ieq(s->w[1],"linear")) mode = THM_FOG_LINEAR;
+            P->out->fog_mode = mode;
+            if (mode == THM_FOG_LINEAR && s->n >= 5) {
+                P->out->fog_start = (float)atof(s->w[2]);
+                P->out->fog_end   = (float)atof(s->w[3]);
+                P->out->fog_color = (unsigned)strtoul(s->w[4], NULL, 16) & 0xffffffu;
+            } else if ((mode == THM_FOG_EXP || mode == THM_FOG_EXP2) && s->n >= 4) {
+                P->out->fog_density = (float)atof(s->w[2]);
+                P->out->fog_color   = (unsigned)strtoul(s->w[3], NULL, 16) & 0xffffffu;
+            }
         }
     } else if (cur == CTX_TEXTURE && P->tex) {
         if      (ieq(kw,"Condition") && s->n>=2) P->tex->condition = cond_val(s->w[1]);
@@ -197,6 +233,8 @@ static void handle_leaf(pstate *P, const stmt *s) {
             for (int i=0;i<3;i++) m->pos[i]=(float)atof(s->w[i+1]);
         } else if (ieq(kw,"RandomYAngle")) {
             m->random_yaw = true;
+        } else if (ieq(kw,"Lit")) {
+            m->lit = true;
         } else if (ieq(kw,"Specular")) {
             m->specular = true;
         } else if (ieq(kw,"Rotate") && s->n>=4) {
@@ -215,6 +253,11 @@ static void handle_leaf(pstate *P, const stmt *s) {
             m->pump = true;
             m->pump_p[0]=(float)atof(s->w[1]);
             m->pump_p[1]=(float)atof(s->w[s->n-1]);
+        } else if (ieq(kw,"Explode") && s->n>=7) {
+            /* RE FUN_0040c110 (0x40fb12) -> FUN_00438170/4381a0/4381d0:
+             *   Explode <spd_base> <spd_var> <fade_rate> <cx> <cy> <cz> */
+            m->explode = true;
+            for (int i=0;i<6;i++) m->explode_p[i]=(float)atof(s->w[i+1]);
         } else if (m->num_tex > 0) {
             if      (ieq(kw,"NoZWrite")) m->tex[m->num_tex-1].nozwrite = true;
             else if (ieq(kw,"NoShadow")) m->tex[m->num_tex-1].noshadow = true;

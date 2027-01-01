@@ -41,9 +41,16 @@ void score_compute(score_summary *out, const sim_state *s, const jjm_level *l,
 	out->count[SC_TIME]     = time_left > 0.0f ? (int)time_left : 0;
 	/* Sisyphus: the level's WHOLE pickup haul scores x5, but only on a 100% run */
 	out->count[SC_SISYPHUS] = coll_all >= total ? total : 0;
-	/* vitality: hearts collected — the strongest RE candidate for byte @0x170a64
-	 * (the heart item's texture is literally ENERGY.TGA); flagged in the docs */
-	out->count[SC_VITALITY] = st->collected[PU_HEART];
+	/* vitality (RE 0x4151ba..0x4151fd & game_calc_summary_scores 0x41a760):
+	 * jumping activity rate clamp((int)((jumps / play_time_s) * 25.0), 0, 100),
+	 * where 4 hops/s = 100% vitality (0..100 points, x1 multiplier). */
+	int vit = 0;
+	if (st->play_time > 0.0f) {
+		vit = (int)(((double)st->jumps / (double)st->play_time) * 25.0);
+		if (vit > 100) vit = 100;
+		if (vit < 0)   vit = 0;
+	}
+	out->count[SC_VITALITY] = vit;
 
 	out->level_score = 0;
 	for (int i = 0; i < SC_ROWS; i++) {

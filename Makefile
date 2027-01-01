@@ -3,7 +3,7 @@ CC      ?= cc
 CFLAGS  ?= -std=c11 -Wall -Wextra -Wshadow -O2 -Isrc
 BIN     := build
 
-.PHONY: all clean test test_jjm test_mdl test_thm game run win
+.PHONY: all clean test test_jjm test_mdl test_thm test_ai test_sim game run win
 
 all: $(BIN)/test_jjm $(BIN)/test_mdl $(BIN)/test_thm $(BIN)/test_tga $(BIN)/test_gam $(BIN)/test_level
 
@@ -61,6 +61,10 @@ $(BIN)/test_ai: tests/test_ai.c src/sim/sim.c $(FMT_ALL) | $(BIN)
 	$(CC) $(CFLAGS) -o $@ $^ -lm
 SABASE ?= ../game_root/SkippyAdventure
 test_ai: $(BIN)/test_ai ; ./$(BIN)/test_ai "$(SABASE)"
+
+$(BIN)/test_sim: tests/test_sim.c src/sim/sim.c src/game/score.c $(FMT_ALL) | $(BIN)
+	$(CC) $(CFLAGS) -o $@ $^ -lm
+test_sim: $(BIN)/test_sim ; ./$(BIN)/test_sim
 
 # ---- game (M1: raylib render of Forest/Start) ----
 RL_CFLAGS := $(shell pkg-config --cflags raylib)

@@ -33,8 +33,13 @@ enum {
 	SIM_EV_ETHROW,     /* a thrower hopped (MoveThrower — distinct from the catcher's MoveCatcher) */
 	SIM_EV_DESTRUCT,   /* a DestructField (0x0d) collapsed into a hole (DestructStart) */
 	SIM_EV_REGEN,      /* a DestructField regenerated back to solid (DestructRegen) */
-	SIM_EV_TELEPORT,   /* the player used a teleporter (Teleporter sound) */
+	SIM_EV_TELEPORT,   /* an entity used a teleporter (Teleporter sound) */
 	SIM_EV_SWITCH,     /* a bridge switch was toggled (theme Switch.wav — not a pickup) */
+	SIM_EV_ESPLAT,     /* a catcher enemy splatted from a >2-block fall (SplatCatcher) */
+	SIM_EV_TSPLAT,     /* a thrower enemy splatted from a >2-block fall (SplatThrower) */
+	SIM_EV_EFALL,      /* a catcher enemy fell into the abyss (FallCatcher) */
+	SIM_EV_TFALL,      /* a thrower enemy fell into the abyss (FallThrower) */
+	SIM_EV_PARASTART,  /* player deployed paraglide chute (MoveParaglidingStart) */
 };
 
 typedef struct { unsigned char type; float x, y, z; } sim_event;
@@ -46,7 +51,8 @@ typedef struct { unsigned char type; float x, y, z; } sim_event;
  * on the draw_summary_screen (0x435420) decompile — every increment site is a
  * provisional one-liner until then. */
 typedef struct {
-	unsigned short jumps;          /* player cell hops ("jumping energy") */
+	unsigned short jumps;          /* player cell hops ("jumping energy", RE skippy+0xd8) */
+	float          play_time;      /* un-rewound alive play seconds (RE god+0x170a65) */
 	unsigned short crystals;       /* collected (pickup byte 1) */
 	unsigned short collected[16];  /* bonus pickups by pickup byte (5..13 used) */
 	unsigned short teleports;      /* player teleporter warps */
@@ -77,8 +83,9 @@ typedef struct {
 	bool    fall_fatal;    /* drop was >1 block -> death on landing (splat) */
 
 	float   glue_t;        /* seconds still stuck on a glue tile (can't move; glue anim) */
-	signed char buf_move;  /* one-deep input buffer (player): dir held during a hop, chained on
+	signed char buf_move;  /* one-deep hop buffer (player): dir held during a hop, chained on
 	                          arrival with the overshoot so held movement has no 1-frame gap; -1 none */
+	signed char buf_turn;  /* one-deep turn buffer (RE pad3b / FUN_0041fb50): -1 left, +1 right, 0 none */
 	bool    sliding;       /* mid ice-slide run (auto-steps; slide anim) */
 	bool    slide_ice;     /* slide kind: ice run (true) vs rutsche chute (false) — picks anim/SFX */
 	sim_dir slide_dir;     /* the ice-run direction = entry momentum (kept across the run) */
@@ -106,10 +113,12 @@ typedef struct {
 	                        * and is HARMLESS on contact (dangerous only via its bombs) */
 	float   throw_cd;      /* thrower bomb cooldown (seconds) */
 	unsigned char  ai_type; /* enemy behaviour, authored in the spawn tile's clip_rule
-	                         * (re_g6_enemy_ai.md §3): 0 chase player, 1 walk to exit,
-	                         * 2 seek crystals, 3 seek type-5 cells, 5 follow a catcher */
-	unsigned short ai_cap;  /* pathfinder pop budget = the de-facto aggro range
-	                         * (50 default; 400/100/150 for types 1/2/3) */
+	                         * (RE FUN_00414df0/004172d0): 0 chase player, 1 walk to exit,
+	                         * 2 switch saboteur, 3 crystal eater, 5 follow a catcher,
+	                         * 7 flee from player; 101..104 = initial facing (mode 0) */
+	unsigned short ai_cap;  /* default pathfinder pop budget (50/400/100/150) */
+	unsigned char  drop_pickup; /* pickup dropped on ground death (clip 7/11->crystal, 77->heart) */
+	bool           ai_idle; /* no target this frame (types 5/7): suppresses thrower bombs */
 
 	/* interpolated render pose (world Z-up; x/y are cell-centered) */
 	float   rx, ry, rz;
@@ -117,6 +126,8 @@ typedef struct {
 	float   fwd_x, fwd_y;  /* current facing unit vector (for the follow cam) */
 	int     home_x, home_y;/* spawn cell (enemy respawn) */
 	int     tele_lock_x, tele_lock_y;/* teleporter just warped ONTO (don't bounce back); per-entity so enemies teleport too */
+	unsigned char tele_state;        /* 0=idle, 1=charging (500ms), 2=arrival cooldown (500ms) (RE 0x438770) */
+	float   tele_t;                  /* seconds elapsed in current tele_state */
 } sim_player;             /* also used for enemy entities */
 
 #define SIM_MAX_ENEMIES  16
@@ -198,6 +209,7 @@ typedef struct {
 	float            move_dur;                        /* seconds per cell */
 	float            turn_dur;                        /* seconds per 90-deg turn */
 	bool             picked[JJM_MAX_DIM][JJM_MAX_DIM]; /* pickups already collected (crystals + bonuses) */
+	unsigned char    drop_grid[JJM_MAX_DIM][JJM_MAX_DIM]; /* runtime pickups dropped by dead enemies */
 	bool             glue_used[JJM_MAX_DIM][JJM_MAX_DIM]; /* glue tiles already spent (single-use pads) */
 	float            time_bonus;                       /* transient: +seconds from Time pickups, drained by main */
 	int              crystals_total;                  /* crystals present at start */
@@ -236,6 +248,15 @@ typedef struct {
 	int              num_events;                        /* main drains + resets to 0 */
 } sim_state;
 
+/* live pickup byte on cell (x,y): 0 if collected/eaten, else any enemy-dropped
+ * pickup (drop_grid) overriding the static .jjm pickup_type. */
+static inline unsigned char sim_pickup_at(const sim_state *s, int x, int y)
+{
+	if (s->picked[x][y])
+		return 0;
+	return s->drop_grid[x][y] ? s->drop_grid[x][y] : s->lvl->tiles[x][y].pickup_type;
+}
+
 /* place John at the spawn tile, facing -X, alive. */
 void sim_init(sim_state *s, const jjm_level *lvl);
 
@@ -251,6 +272,10 @@ void sim_warp(sim_state *s, int x, int y);
 /* release a bomb (player): if ammo (inv[9]) > 0 and off cooldown, drop one on the
  * player's tile facing forward. Costs 1 ammo. */
 void sim_drop_bomb(sim_state *s);
+
+/* "John Harakiri" (RE 0x41fc90): if idle and alive, trigger clean self-destruct
+ * so the player can escape softlocked positions (DELETE by default). */
+void sim_harakiri(sim_state *s);
 
 /* respawn the player at the spawn tile after a death (keeps crystals/pickups).
  * The player death path leaves p.alive=false and does NOT auto-respawn — the

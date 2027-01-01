@@ -15,10 +15,11 @@ CRLF. Drives a **scripted camera tour + tutorial voice/text** over a real loaded
 | `setcamposxyz` | x,y,z | set camera position |
 | `setcamtargetxyz` | x,y,z | set camera look-at target |
 | `gotoxyz` | x,y,z | snap camera to xyz |
-| `movetoxyz` | x,y,z | move camera to xyz (interpolated) |
-| `splinexyz` | steps \n x,y,z | spline the camera over `steps` to xyz |
+| `movetoxyz` | x,y,z,speed | move camera look-at to xyz at `speed` cells/s (RE `0x41dd53`: blocks until arrival) |
+| `splinexyz` | dur_sec \n x,y,z ... | Bernstein Bézier (`FUN_00402330`) over `dur_sec` SECONDS (`* 1000` ms, RE `0x41e324`), using ONLY the listed waypoints (no stale eye prepend) |
+| `anglexyz` | rx,ry,rz | parses 3 floats into `+0x959..0x961` (RE `0x41e29a`: dead branch in stock `.jjs`) |
 | `initwave` | path id | preload a voice/sound clip under slot `id` |
-| `playwave` | id | play preloaded clip `id` |
+| `playwave` | id [WAIT] | play preloaded clip `id`; optional `WAIT` (`0x46623c`) blocks PC until wave completes (RE `0x41e6a5`/`0x41d920`) |
 | `break;` | — | end of script / section |
 
 ## Coordinate convention (VALIDATED)

@@ -66,10 +66,92 @@ void freecam_update(freecam *fc, float dt)
 		fc->eye = v_madd(fc->eye, fwd, wheel * 2.0f);
 }
 
-/* third-person boom/follow camera (occlusion-aware). Behaviour verbatim from main.c. */
-r_camera follow_cam(const jjm_level *l, r_vec3 jw, float fwd_x, float fwd_y,
-                    struct cam_smooth *cs, float dt, bool freecam_active, bool dying)
+#define CAM_DIST_DEF   7.1f
+#define CAM_DIST_MIN   2.0f            /* RE 0x45d3bc */
+#define CAM_DIST_MAX   20.0f           /* RE 0x45d404 */
+#define CAM_DIST_OVER  40.0f           /* RE 0x42200000 (John OverView) */
+#define CAM_ZOOM_RATE  10.0f           /* RE 0x45d400 = 0.01 u/ms */
+#define CAM_YAW_RATE   1.0f            /* RE 0x45d308 = 0.001 rad/ms */
+#define CAM_PIT_DEF    0.686f          /* ~39.3 deg */
+#define CAM_PIT_MAX    1.553343f       /* 89.0 deg (RE 0x45d40c) */
+#define CAM_PIT_OVER   1.5691f         /* 89.9 deg occlusion overhead (RE 0x45d314) */
+#define CAM_PIT_RATE   0.8726646f      /* 50 deg/s (RE 0x45d408 = 0.05 deg/ms) */
+
+void cam_smooth_init(struct cam_smooth *cs, float fwd_x, float fwd_y)
 {
+	cs->fx = fwd_x;
+	cs->fy = fwd_y;
+	cs->pitch = CAM_PIT_DEF;
+	cs->user_pitch = CAM_PIT_DEF;
+	cs->dist = CAM_DIST_DEF;
+	cs->dist_user = CAM_DIST_DEF;
+	cs->yaw_off = 0.0f;
+	cs->overview = false;
+}
+
+void cam_control_update(struct cam_smooth *cs, float dt,
+                        int zoom_dir, int yaw_dir, int pitch_dir, bool overview)
+{
+	if (cs->dist_user < CAM_DIST_MIN) cs->dist_user = CAM_DIST_DEF;
+	if (cs->dist < CAM_DIST_MIN)      cs->dist = cs->dist_user;
+	if (cs->user_pitch < CAM_PIT_DEF) cs->user_pitch = CAM_PIT_DEF;
+
+	if (zoom_dir != 0) {
+		cs->dist_user += (float)zoom_dir * CAM_ZOOM_RATE * dt;
+		if (cs->dist_user < CAM_DIST_MIN) cs->dist_user = CAM_DIST_MIN;
+		if (cs->dist_user > CAM_DIST_MAX) cs->dist_user = CAM_DIST_MAX;
+	}
+	if (yaw_dir != 0)
+		cs->yaw_off += (float)yaw_dir * CAM_YAW_RATE * dt;
+	if (pitch_dir != 0) {
+		cs->user_pitch += (float)pitch_dir * CAM_PIT_RATE * dt;
+		if (cs->user_pitch < CAM_PIT_DEF) cs->user_pitch = CAM_PIT_DEF;
+		if (cs->user_pitch > CAM_PIT_MAX) cs->user_pitch = CAM_PIT_MAX;
+	}
+	cs->overview = overview;
+}
+
+bool cam_seg_hits_obb(r_vec3 a, r_vec3 b, const struct cam_obb *obb)
+{
+	/* transform segment endpoints into the OBB's local space (inverse Z-yaw). */
+	float c = cosf(obb->yaw_rad), s = sinf(obb->yaw_rad);
+	float ax = a.x - obb->pos.x, ay = a.y - obb->pos.y, az = a.z - obb->pos.z;
+	float bx = b.x - obb->pos.x, by = b.y - obb->pos.y, bz = b.z - obb->pos.z;
+	float p0[3] = {  ax * c + ay * s, -ax * s + ay * c, az };
+	float p1[3] = {  bx * c + by * s, -bx * s + by * c, bz };
+	float mn[3] = { obb->bmin.x, obb->bmin.y, obb->bmin.z };
+	float mx[3] = { obb->bmax.x, obb->bmax.y, obb->bmax.z };
+
+	/* Kay-Kajiya slab intersection for t in [0, 1] (equivalent to 6-axis SAT). */
+	float tmin = 0.0f, tmax = 1.0f;
+	for (int k = 0; k < 3; k++) {
+		float d = p1[k] - p0[k];
+		if (fabsf(d) < 1e-8f) {
+			if (p0[k] < mn[k] || p0[k] > mx[k])
+				return false;
+			continue;
+		}
+		float inv = 1.0f / d;
+		float t0 = (mn[k] - p0[k]) * inv;
+		float t1 = (mx[k] - p0[k]) * inv;
+		if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; }
+		if (t0 > tmin) tmin = t0;
+		if (t1 < tmax) tmax = t1;
+		if (tmin > tmax)
+			return false;
+	}
+	return true;
+}
+
+/* third-person boom/follow camera (occlusion-aware + zoom/overview/orbit). */
+r_camera follow_cam(const jjm_level *l, r_vec3 jw, float fwd_x, float fwd_y,
+                    struct cam_smooth *cs, float dt, bool freecam_active, bool dying,
+                    const struct cam_obb *obbs, int num_obbs)
+{
+	if (cs->dist_user < CAM_DIST_MIN) cs->dist_user = CAM_DIST_DEF;
+	if (cs->dist < CAM_DIST_MIN)      cs->dist = cs->dist_user;
+	if (cs->user_pitch < CAM_PIT_DEF) cs->user_pitch = CAM_PIT_DEF;
+
 	if (!freecam_active) {
 		float k = 1.0f - expf(-10.0f * dt);
 		cs->fx += (fwd_x - cs->fx) * k;
@@ -77,39 +159,62 @@ r_camera follow_cam(const jjm_level *l, r_vec3 jw, float fwd_x, float fwd_y,
 		float len = sqrtf(cs->fx * cs->fx + cs->fy * cs->fy);
 		if (len > 1e-4f) { cs->fx /= len; cs->fy /= len; }
 	}
-	/* Boom camera: eye sits `BOOM_D` behind John along a pitch angle. When a wall
+
+	/* apply manual azimuth offset (CamMode Left/Right) to the eased facing vector */
+	float ca = cosf(cs->yaw_off), sa = sinf(cs->yaw_off);
+	float dfx = cs->fx * ca - cs->fy * sa;
+	float dfy = cs->fx * sa + cs->fy * ca;
+
+	/* ease boom distance toward 40.0 (OverView) or player's zoom radius (RE 0.005/ms) */
+	if (!freecam_active && !dying) {
+		float want_d = cs->overview ? CAM_DIST_OVER : cs->dist_user;
+		cs->dist += (want_d - cs->dist) * (1.0f - expf(-5.0f * dt));
+	}
+
+	/* Boom camera: eye sits `cs->dist` behind John along a pitch angle. When a wall
 	 * occludes the line from John to the eye, the pitch eases toward overhead so the
 	 * camera rises above the obstruction and looks down (never through it) — per RE
-	 * (occlusion raycast -> pitch snaps toward vertical). Tested at the DEFAULT pitch
-	 * (a fixed reference) so it doesn't flip-flop once it's already swung up. */
-	const float BOOM_D = 7.1f, PIT_DEF = 0.686f, PIT_OVER = 1.5691f;  /* ~39deg / ~89.9deg (per RE) */
+	 * (occlusion raycast -> pitch snaps toward vertical). Tested at `user_pitch` so it
+	 * doesn't flip-flop once already swung up; overview lifts pitch for a clear survey. */
 	r_vec3 piv = { jw.x, jw.y, jw.z + 1.0f };   /* boom pivot ~ John's body centre */
 	if (!freecam_active && !dying) {
-		float ch = cosf(PIT_DEF), sh = sinf(PIT_DEF);
-		r_vec3 de = { piv.x - cs->fx * BOOM_D * ch, piv.y - cs->fy * BOOM_D * ch,
-		              piv.z + BOOM_D * sh };
+		float ref_p = cs->user_pitch;
+		float ch = cosf(ref_p), sh = sinf(ref_p);
+		float ray_d = cs->dist_user;
+		r_vec3 de = { piv.x - dfx * ray_d * ch, piv.y - dfy * ray_d * ch,
+		              piv.z + ray_d * sh };
 		bool blocked = false;
-		for (int s = 1; s <= 20 && !blocked; s++) {
-			float u = (float)s / 20.0f;
-			float sx = piv.x + (de.x - piv.x) * u;
-			float sy = piv.y + (de.y - piv.y) * u;
-			float sz = piv.z + (de.z - piv.z) * u;
-			int cxx = (int)floorf(sx), cyy = (int)floorf(sy);
-			if (cxx < 0 || cyy < 0 || cxx >= l->dim_x || cyy >= l->dim_y)
-				continue;
-			if (l->tiles[cxx][cyy].type == TT_VOID)
-				continue;
-			if (sz < (float)l->tiles[cxx][cyy].z_pos - 0.05f)
-				blocked = true;   /* sample is inside a solid slab */
+		if (!cs->overview) {
+			for (int s = 1; s <= 20 && !blocked; s++) {
+				float u = (float)s / 20.0f;
+				float sx = piv.x + (de.x - piv.x) * u;
+				float sy = piv.y + (de.y - piv.y) * u;
+				float sz = piv.z + (de.z - piv.z) * u;
+				int cxx = (int)floorf(sx), cyy = (int)floorf(sy);
+				if (cxx < 0 || cyy < 0 || cxx >= l->dim_x || cyy >= l->dim_y)
+					continue;
+				if (l->tiles[cxx][cyy].type == TT_VOID)
+					continue;
+				if (sz < (float)l->tiles[cxx][cyy].z_pos - 0.05f)
+					blocked = true;   /* sample is inside a solid slab */
+			}
+			/* RE build_orbit_camera_view -> FUN_00423240: also test static .leo
+			 * 3D decoration OBBs (e.g., beehives, pillars, walls). */
+			for (int i = 0; i < num_obbs && !blocked; i++) {
+				if (cam_seg_hits_obb(piv, de, &obbs[i]))
+					blocked = true;
+			}
 		}
-		float want = blocked ? PIT_OVER : PIT_DEF;
+		float base_want = cs->overview && cs->user_pitch < 1.134f ? 1.134f : cs->user_pitch;
+		float want = blocked ? CAM_PIT_OVER : base_want;
 		cs->pitch += (want - cs->pitch) * (1.0f - expf(-6.0f * dt));
 	}
 	float pch = cosf(cs->pitch), psh = sinf(cs->pitch);
+	float look_ahead = cs->overview ? 0.0f : 2.0f;
 	return (r_camera){
-		.pos    = { piv.x - cs->fx * BOOM_D * pch, piv.y - cs->fy * BOOM_D * pch,
-		            piv.z + BOOM_D * psh },
-		.target = { jw.x + cs->fx * 2.0f, jw.y + cs->fy * 2.0f, jw.z + 1.2f },
+		.pos    = { piv.x - dfx * cs->dist * pch, piv.y - dfy * cs->dist * pch,
+		            piv.z + cs->dist * psh },
+		.target = { jw.x + dfx * look_ahead, jw.y + dfy * look_ahead, jw.z + 1.2f },
 		.up     = { 0, 0, 1 },
 		.fovy   = 50.0f,
 	};

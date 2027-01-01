@@ -105,6 +105,36 @@ static void shell_frame(struct game *g)
 	r_end_frame();
 }
 
+/* check highscore qualification at run end (victory or game-over). If qualified,
+ * arm MS_NAME_ENTRY in GM_PAUSED and return false (no scene reload yet); otherwise
+ * transition straight to the victory ending or a fresh run and return true. */
+static bool finish_run_records(struct game *g, bool victory)
+{
+	menu_refresh_records(&g->menu, g->base);
+	if (hsc_qualifies(&g->menu.records, (uint32_t)(g->score > 0 ? g->score : 0)) >= 0) {
+		g->menu.scr = MS_NAME_ENTRY;
+		g->menu.name_for = NE_HIGHSCORE;
+		g->menu.name_max = MENU_NAME_MAX;
+		g->menu.depth = 0;
+		g->menu.edit_len = 0;
+		g->menu.edit[0] = 0;
+		g->ending_entry = victory;
+		g->gameover_entry = !victory;
+		g->mode = GM_PAUSED;
+		g->mode_t = 0.0f;
+		return false;
+	}
+	if (victory) {
+		game_enter_ending(g);
+		return true;
+	}
+	g->hp = HP_START;
+	audio_music_reset();
+	g->score = 0;
+	game_enter_level(g, 0, true);
+	return true;
+}
+
 /* per-mode pre-tick logic: advance the scripted VM, or resolve an ENTER prompt.
  * Returns true if a level (re)load fired — the caller restarts the frame. */
 static bool mode_update(struct game *g, float dt)
@@ -117,19 +147,25 @@ static bool mode_update(struct game *g, float dt)
 		jjs_vm *vm = (g->mode == GM_MENU) ? &g->menu_vm : &g->intro_vm;
 		bool run = (g->mode == GM_MENU) ? g->menu_vm_ok : !g->intro_vm.done;
 		if (run) {
+			if (vm->wave_blocking && (g->intro_snd < 0 || !r_sound_playing(g->intro_snd)))
+				jjs_wave_done(vm);
 			float actor[3] = { sim.p.rx, sim.p.ry, sim.p.rz };
 			jjs_tick(vm, dt, actor);
-			if (g->mode == GM_INTRO && vm->want_wave[0]) {   /* narration voice line */
-				char vp[1024];
-				if (asset_resolve(g->base, vm->want_wave, vp, sizeof vp)) {
-					g->intro_snd = r_load_sound(vp);   /* remember it: ENTER-skip cuts it */
-					r_play_sound(g->intro_snd);
-				}
+			if (vm->want_wave[0]) {   /* playwave works in both GM_MENU and GM_INTRO */
+				r_sound s = game_play_script_wave(g, vm->want_wave);
+				if (vm->want_wave_wait && s < 0)
+					jjs_wave_done(vm);   /* missing wave: don't stall script */
 			}
 		}
-		if (g->mode == GM_MENU) {                    /* the real title menu */
+		if (g->mode == GM_MENU) {                    /* the real title menu / ending credits */
 			enum menu_action act = menu_update(&g->menu, g->base);
+			if (g->in_ending && g->menu.scr == MS_NONE) {
+				r_stop_sound(g->intro_snd);
+				game_enter_menu(g);          /* credits dismissed -> reload title menu */
+				return true;
+			}
 			if (act == MA_NEW_GAME) {
+				r_stop_sound(g->intro_snd);
 				sim.protect_t = 0.0f;
 				sim.enemy_freeze_t = 0.0f;
 				audio_music_reset();                 /* new run: world track from the top */
@@ -141,6 +177,7 @@ static bool mode_update(struct game *g, float dt)
 				return true;
 			}
 			if (act >= MA_LOAD_SLOT0 && act < MA_LOAD_SLOT0 + SAV_SLOTS) {
+				r_stop_sound(g->intro_snd);
 				sim.protect_t = 0.0f;
 				sim.enemy_freeze_t = 0.0f;
 				if (game_load_slot(g, act - MA_LOAD_SLOT0))
@@ -188,6 +225,11 @@ static bool mode_update(struct game *g, float dt)
 			return false;
 		}
 		if (g->menu.scr == MS_NONE) {        /* the menu closed itself */
+			if (g->ending_entry) {           /* ...after the final-level records flow */
+				g->ending_entry = false;
+				game_enter_ending(g);
+				return true;
+			}
 			if (g->gameover_entry) {         /* ...after the game-over records flow */
 				g->gameover_entry = false;
 				g->hp = HP_START;
@@ -223,28 +265,14 @@ static bool mode_update(struct game *g, float dt)
 		if (g->mode_t > 0.6f && r_key_pressed(R_KEY_ENTER)) {
 			if (lvl.is_bonus) {            /* bonus levels: dying is harmless — the try is
 			                                  simply over, move on to the next level */
+				if (game_is_last_level(g))
+					return finish_run_records(g, true);
 				game_enter_level(g, g->cur + 1, true);
 				return true;
 			}
 			g->hp -= 1;
-			if (g->hp <= 0) {              /* last life: game over */
-				menu_refresh_records(&g->menu, g->base);
-				if (hsc_qualifies(&g->menu.records, (uint32_t)(g->score > 0 ? g->score : 0)) >= 0) {
-					g->menu.scr = MS_NAME_ENTRY;   /* earn a spot: type the name first */
-					g->menu.depth = 0;
-					g->menu.edit_len = 0;
-					g->menu.edit[0] = 0;
-					g->gameover_entry = true;
-					g->mode = GM_PAUSED;
-					g->mode_t = 0.0f;
-					return false;
-				}
-				g->hp = HP_START;          /* no record: straight to a fresh run */
-				audio_music_reset();
-				g->score = 0;
-				game_enter_level(g, 0, true);
-				return true;
-			}
+			if (g->hp <= 0)                /* last life: game over */
+				return finish_run_records(g, false);
 			sim_respawn_player(&sim);      /* HP left: respawn in place, no loading */
 			level_enter_reset(g);
 			g->level_time = 0.0f;          /* a fresh try gets a fresh level clock */
@@ -256,28 +284,14 @@ static bool mode_update(struct game *g, float dt)
 		if (g->mode_t > 0.6f && r_key_pressed(R_KEY_ENTER)) {
 			if (lvl.is_bonus) {            /* bonus level: the timed try is simply over,
 			                                  move on to the next level (like bonus death) */
+				if (game_is_last_level(g))
+					return finish_run_records(g, true);
 				game_enter_level(g, g->cur + 1, true);
 				return true;
 			}
 			g->hp -= 1;
-			if (g->hp <= 0) {              /* last life: game over (records flow, as DEATH) */
-				menu_refresh_records(&g->menu, g->base);
-				if (hsc_qualifies(&g->menu.records, (uint32_t)(g->score > 0 ? g->score : 0)) >= 0) {
-					g->menu.scr = MS_NAME_ENTRY;
-					g->menu.depth = 0;
-					g->menu.edit_len = 0;
-					g->menu.edit[0] = 0;
-					g->gameover_entry = true;
-					g->mode = GM_PAUSED;
-					g->mode_t = 0.0f;
-					return false;
-				}
-				g->hp = HP_START;
-				audio_music_reset();
-				g->score = 0;
-				game_enter_level(g, 0, true);
-				return true;
-			}
+			if (g->hp <= 0)                /* last life: game over (records flow, as DEATH) */
+				return finish_run_records(g, false);
 			game_enter_level(g, g->cur, false);   /* restart the level */
 			return true;
 		}
@@ -285,6 +299,11 @@ static bool mode_update(struct game *g, float dt)
 	case GM_COMPLETE:
 		if (g->mode_t <= 0.4f)
 			return false;
+		if (game_is_last_level(g)) {           /* final level beaten: highscore -> Final\JJ */
+			if (r_key_pressed(R_KEY_ENTER))
+				return finish_run_records(g, true);
+			return false;
+		}
 		if (g->menu.scr != MS_NONE) {          /* the Save flow over the score screen */
 			enum menu_action act = menu_update(&g->menu, g->base);
 			if (act >= MA_SAVE_SLOT0 && act < MA_SAVE_SLOT0 + SAV_SLOTS) {
@@ -356,7 +375,7 @@ static void check_transitions(struct game *g)
 		g->death_x = sim.p.rx;   /* lock the camera on the death cell */
 		g->death_y = sim.p.ry;
 		g->death_z = sim.p.rz;
-		g->death_a0 = atan2f(-g->boom.fy, -g->boom.fx);
+		g->death_a0 = atan2f(-g->boom.fy, -g->boom.fx) + g->boom.yaw_off;
 		return;
 	}
 	if (lvl.time_limit > 0) {
@@ -383,8 +402,7 @@ static void check_transitions(struct game *g)
 	}
 	if (!sim.p.moving && !sim.p.turning && !sim.p.falling
 	    && lvl.tiles[sim.p.cx][sim.p.cy].type == TT_EXIT
-	    && (int)sim.p.crystals >= (int)lvl.crystals_needed
-	    && g->cur < g->man.num_levels - 1) {
+	    && (int)sim.p.crystals >= (int)lvl.crystals_needed) {
 		/* itemized tally per the original's formula; the run total advances here */
 		score_compute(&g->summary, &sim, &lvl,
 		              (float)lvl.time_limit - g->level_time, g->score);
@@ -394,18 +412,33 @@ static void check_transitions(struct game *g)
 		g->comp_sel = 0;
 		g->menu = (struct menu){0};
 		r_play_sound(g_scene.snd_levelcomplete);   /* clapping on entering the open exit */
+		if (game_is_last_level(g))
+			audio_music_want(g->base, "gameover"); /* RE FUN_00414df0: final summary track */
 	}
 }
 
-/* TANK controls: W/S forward/back, A/D turn, SPACE drop bomb (Inverse debuff flips them). */
-static void tank_input(void)
+/* TANK controls + player camera/action controls, all driven by g_opts.keys[]
+ * (rebindable in Options -> Controls; defaults match W/S/A/D/SPACE + original keys). */
+static void tank_input(struct game *g, float dt)
 {
 	bool inv = sim.inverse_t > 0.0f;
-	if      (r_key_down(R_KEY_W)) (inv ? sim_back : sim_forward)(&sim);
-	else if (r_key_down(R_KEY_S)) (inv ? sim_forward : sim_back)(&sim);
-	if      (r_key_pressed(R_KEY_A)) sim_turn(&sim, inv ? +1 : -1);
-	else if (r_key_pressed(R_KEY_D)) sim_turn(&sim, inv ? -1 : +1);
-	if (r_key_pressed(R_KEY_SPACE)) sim_drop_bomb(&sim);
+	if      (r_key_down(g_opts.keys[ACT_FORWARD]))         (inv ? sim_back : sim_forward)(&sim);
+	else if (r_key_down(g_opts.keys[ACT_BACK]))            (inv ? sim_forward : sim_back)(&sim);
+	if      (r_key_pressed(g_opts.keys[ACT_TURN_LEFT]))    sim_turn(&sim, inv ? +1 : -1);
+	else if (r_key_pressed(g_opts.keys[ACT_TURN_RIGHT]))   sim_turn(&sim, inv ? -1 : +1);
+	if (r_key_pressed(g_opts.keys[ACT_BOMB]))
+		sim_drop_bomb(&sim);
+	if (r_key_pressed(g_opts.keys[ACT_HARAKIRI]))
+		sim_harakiri(&sim);
+
+	int zoom_dir  = r_key_down(g_opts.keys[ACT_ZOOM_OUT])  ? +1
+	              : r_key_down(g_opts.keys[ACT_ZOOM_IN])   ? -1 : 0;
+	int yaw_dir   = r_key_down(g_opts.keys[ACT_CAM_RIGHT]) ? +1
+	              : r_key_down(g_opts.keys[ACT_CAM_LEFT])  ? -1 : 0;
+	int pitch_dir = r_key_down(g_opts.keys[ACT_CAM_UP])    ? +1
+	              : r_key_down(g_opts.keys[ACT_CAM_DOWN])  ? -1 : 0;
+	bool overview = r_key_down(g_opts.keys[ACT_OVERVIEW]);
+	cam_control_update(&g->boom, dt, zoom_dir, yaw_dir, pitch_dir, overview);
 }
 
 /* modifier / debug keys that work across the live modes (F1 freecam + F2 shot are
@@ -497,7 +530,8 @@ static r_camera build_view(struct game *g, float dt)
 {
 	r_vec3 jw = player_world_pos(g);
 	r_camera follow = follow_cam(&lvl, jw, sim.p.fwd_x, sim.p.fwd_y,
-	                             &g->boom, dt, g->fc.active, g->mode == GM_DEATH);
+	                             &g->boom, dt, g->fc.active, g->mode == GM_DEATH,
+	                             g_scene.leo_obbs, g_scene.leo_obb_n);
 	if (r_key_pressed(R_KEY_F1)) {
 		g->fc.active = !g->fc.active;
 		if (g->fc.active)
@@ -613,7 +647,7 @@ static void render_scene_and_hud(struct game *g, r_camera view)
 			draw_debug(g, sh);
 		hud_draw_status(sw, sh, g->mode == GM_DEATH, g->mode_t,
 		                g->mode == GM_COMPLETE, g->mode_t, g->mode == GM_TIMEOUT, g->hp,
-		                &g->summary, g->comp_sel, g->t_accum);
+		                &g->summary, g->comp_sel, game_is_last_level(g), g->t_accum);
 		if (g->mode == GM_PAUSED
 		    || (g->mode == GM_COMPLETE && g->menu.scr != MS_NONE)) {
 			r_draw_rect(0, 0, (float)sw, (float)sh, (r_color){ 0, 0, 0, 110 });
@@ -680,7 +714,9 @@ int main(int argc, char **argv)
 					g_scene.obstacle_shatter[x][y] -= gdt;
 
 		if (gameplay_input(&g))
-			tank_input();
+			tank_input(&g, dt);
+		else
+			g.boom.overview = false;
 		sim_tick(&sim, gdt);
 		if (getenv("SNDDBG")) {           /* paraglide drain tap: log every charge change */
 			static int pg_prev = -1;

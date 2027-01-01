@@ -153,8 +153,23 @@ bool par_load(const char *path, par_system *out)
 		out->speed_hi = rf(b, &o);
 		out->life_lo = rf(b, &o);
 		out->life_hi = rf(b, &o);
+	} else if ((o = find_class(b, n, "PointGenerator", 0)) >= 0) {
+		/* RE 0x45f044 vtable: PointGenerator::Read == FUN_004485c0 (0 serialized fields) */
+		out->kind = PAR_GEN_POINT;
+		out->dir_lo[1] = 1.0f; out->dir_hi[1] = 1.0f;
+		out->speed_lo = 1.0f;  out->speed_hi = 1.0f;
+		out->life_lo = 0.5f;   out->life_hi = 1.0f;
+	} else if ((o = find_class(b, n, "BoxGenerator", 0)) >= 0) {
+		/* RE 0x45f06c vtable: BoxGenerator::Read == FUN_004485c0 (0 serialized fields) */
+		out->kind = PAR_GEN_BOX;
+		out->pos_lo[0] = -0.25f; out->pos_hi[0] = 0.25f;
+		out->pos_lo[1] =  0.0f;  out->pos_hi[1] = 0.5f;
+		out->pos_lo[2] = -0.25f; out->pos_hi[2] = 0.25f;
+		out->dir_lo[1] = 1.0f;   out->dir_hi[1] = 1.0f;
+		out->speed_lo = 1.0f;    out->speed_hi = 1.0f;
+		out->life_lo = 0.5f;     out->life_hi = 1.0f;
 	} else {
-		goto fail;   /* XStd/Point/Box not handled yet */
+		goto fail;
 	}
 
 	/* environment: GravityEnvironment stores a UNIT direction vec3 followed by a scalar

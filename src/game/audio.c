@@ -85,22 +85,55 @@ void audio_update_ambience(r_camera view)
 	}
 }
 
-/* mix one state loop: silent when off, else positional fade/pan like the .leo
- * ambience (fade to zero by ~22 units; pan +1 = camera-right). `centred` loops
- * (the player's own) play full volume, no pan. */
-static void loop_mix(r_music m, bool on, bool centred, float x, float y, float z,
-                     r_camera view)
+/* mix one centred player state loop with short gain smoothing to avoid click transients. */
+static void loop_mix_player(r_music m, bool on, bool snap_off, float *cur_vol)
 {
-	if (m < 0)
-		return;
-	if (!on) {
-		r_music_update(m, 0.0f, 0.0f);
+	if (m < 0) {
+		*cur_vol = 0.0f;
 		return;
 	}
-	if (centred) {
-		r_music_update(m, 1.0f, 0.0f);
-		return;
+	float target = on ? 1.0f : 0.0f;
+	if (!on && snap_off)
+		*cur_vol = 0.0f;
+	else {
+		*cur_vol += (target - *cur_vol) * 0.35f;
+		if (!on && *cur_vol < 0.002f) *cur_vol = 0.0f;
 	}
+	r_music_update(m, *cur_vol, 0.0f);
+}
+
+/* per-slot voice state for pooled mover hums (sticky owner + smooth vol/pan). */
+struct mover_voice {
+	int   owner;   /* sim index currently bound to this stream, or -1 = free */
+	float vol;
+	float pan;
+};
+
+struct mover_cand {
+	int   id;
+	float dist;
+	float vol;
+	float pan;
+};
+
+static struct mover_voice g_mv_elev[MOVER_LOOP_SLOTS];
+static struct mover_voice g_mv_plat[MOVER_LOOP_SLOTS];
+static struct mover_voice g_mv_brdg[MOVER_LOOP_SLOTS];
+static float g_pl_vol[3]; /* ice, slide, glide */
+
+void audio_loops_reset(void)
+{
+	for (int s = 0; s < MOVER_LOOP_SLOTS; s++) {
+		g_mv_elev[s] = (struct mover_voice){ .owner = -1, .vol = 0.0f, .pan = 0.0f };
+		g_mv_plat[s] = (struct mover_voice){ .owner = -1, .vol = 0.0f, .pan = 0.0f };
+		g_mv_brdg[s] = (struct mover_voice){ .owner = -1, .vol = 0.0f, .pan = 0.0f };
+	}
+	g_pl_vol[0] = g_pl_vol[1] = g_pl_vol[2] = 0.0f;
+}
+
+static void pos_vol_pan(float x, float y, float z, r_camera view,
+                        float *dist_out, float *vol_out, float *pan_out)
+{
 	float dx = x - view.pos.x, dy = y - view.pos.y, dz = z - view.pos.z;
 	float dist = sqrtf(dx * dx + dy * dy + dz * dz);
 	float vol = 1.0f - dist / 22.0f;
@@ -110,16 +143,118 @@ static void loop_mix(r_music m, bool on, bool centred, float x, float y, float z
 	float side = rl > 1e-4f ? ((x - view.target.x) * rlx + (y - view.target.y) * rly) / rl : 0.0f;
 	float pan = side / 7.0f;
 	pan = pan < -1.0f ? -1.0f : (pan > 1.0f ? 1.0f : pan);
-	r_music_update(m, vol, pan);
+	*dist_out = dist;
+	*vol_out = vol;
+	*pan_out = pan;
+}
+
+/* insert candidate into a distance-sorted top-K list (K = MOVER_LOOP_SLOTS). */
+static void cand_insert(struct mover_cand top[MOVER_LOOP_SLOTS], int *n,
+                        int id, float x, float y, float z, r_camera view)
+{
+	struct mover_cand c;
+	c.id = id;
+	pos_vol_pan(x, y, z, view, &c.dist, &c.vol, &c.pan);
+	if (c.vol <= 0.0f)
+		return;   /* beyond 22u audible range */
+	int pos = *n;
+	while (pos > 0 && c.dist < top[pos - 1].dist) {
+		if (pos < MOVER_LOOP_SLOTS)
+			top[pos] = top[pos - 1];
+		pos--;
+	}
+	if (pos < MOVER_LOOP_SLOTS) {
+		top[pos] = c;
+		if (*n < MOVER_LOOP_SLOTS)
+			(*n)++;
+	}
+}
+
+/* Sticky multi-mover voice allocator + smooth gain/pan mixing:
+ * keeps an already-assigned mover on its same stream slot while it remains among
+ * the nearest MOVER_LOOP_SLOTS active movers, avoiding stereo-pan jumps when two
+ * movers cross distances, and smoothly ramps volume/pan on start/stop/handoff. */
+static void mix_mover_pool(const r_music streams[MOVER_LOOP_SLOTS],
+                           struct mover_voice voices[MOVER_LOOP_SLOTS],
+                           const struct mover_cand top[MOVER_LOOP_SLOTS], int ntop,
+                           bool active)
+{
+	if (!active) {
+		for (int s = 0; s < MOVER_LOOP_SLOTS; s++) {
+			voices[s].owner = -1;
+			voices[s].vol = 0.0f;
+			if (streams[s] >= 0)
+				r_music_update(streams[s], 0.0f, voices[s].pan);
+		}
+		return;
+	}
+
+	bool used_cand[MOVER_LOOP_SLOTS] = { false };
+	int  slot_cand[MOVER_LOOP_SLOTS];
+	for (int s = 0; s < MOVER_LOOP_SLOTS; s++)
+		slot_cand[s] = -1;
+
+	/* Pass 1: preserve sticky slot ownership for movers still in top-K */
+	for (int s = 0; s < MOVER_LOOP_SLOTS; s++) {
+		if (streams[s] < 0 || voices[s].owner < 0)
+			continue;
+		for (int c = 0; c < ntop; c++) {
+			if (!used_cand[c] && top[c].id == voices[s].owner) {
+				slot_cand[s] = c;
+				used_cand[c] = true;
+				break;
+			}
+		}
+	}
+
+	/* Pass 2: assign unassigned top-K movers to free streams */
+	for (int c = 0; c < ntop; c++) {
+		if (used_cand[c])
+			continue;
+		int free_s = -1;
+		for (int s = 0; s < MOVER_LOOP_SLOTS; s++) {
+			if (streams[s] < 0 || slot_cand[s] >= 0)
+				continue;
+			/* prefer quietest available slot for seamless takeover */
+			if (free_s < 0 || voices[s].vol < voices[free_s].vol)
+				free_s = s;
+		}
+		if (free_s >= 0) {
+			slot_cand[free_s] = c;
+			used_cand[c] = true;
+		}
+	}
+
+	/* Pass 3: update each stream with smoothed volume & pan */
+	const float SMOOTH = 0.22f;   /* ~75ms time constant at 60Hz */
+	for (int s = 0; s < MOVER_LOOP_SLOTS; s++) {
+		if (streams[s] < 0)
+			continue;
+		int ci = slot_cand[s];
+		if (ci >= 0) {
+			bool new_owner = (voices[s].owner != top[ci].id);
+			voices[s].owner = top[ci].id;
+			if (new_owner && voices[s].vol < 0.01f)
+				voices[s].pan = top[ci].pan;   /* snap pan while silent */
+			else
+				voices[s].pan += (top[ci].pan - voices[s].pan) * SMOOTH;
+			voices[s].vol += (top[ci].vol - voices[s].vol) * SMOOTH;
+		} else {
+			voices[s].owner = -1;
+			voices[s].vol += (0.0f - voices[s].vol) * SMOOTH;
+			if (voices[s].vol < 0.002f)
+				voices[s].vol = 0.0f;
+		}
+		r_music_update(streams[s], voices[s].vol, voices[s].pan);
+	}
 }
 
 /* the sustained loops, gated by live sim state each frame (the original starts
  * DSBPLAY_LOOPING buffers on the state transitions and Stop()s them on exit;
  * mixing by state every frame is equivalent and can't leak a stuck loop).
  * `active` = actually playing (not menu/pause/death/summary): everything mutes,
- * which is also the original's death rule for the player loops. Movers pick the
- * nearest travelling instance — the original gives each its own 3D buffer, but
- * per-mover streams aren't worth it for the 2-3 movers a level runs at once.
+ * which is also the original's death rule for the player loops. Movers pool up
+ * to MOVER_LOOP_SLOTS streams with sticky ownership + smooth gain/pan ramps.
  * The bomb fuse is NOT a loop: bomb_tick re-Plays BombTick.wav every tick
  * (no-op while audible), sound_stop at detonation (RE 0x4028f0/0x4028fd). */
 void audio_update_loops(r_camera view, bool active)
@@ -131,53 +266,45 @@ void audio_update_loops(r_camera view, bool active)
 		p_glide = sim.p.gliding;
 	}
 	if (g_scene.mus_slide == g_scene.mus_ice) {   /* one-sound themes share the stream */
-		loop_mix(g_scene.mus_ice, p_ice || p_slide, true, 0, 0, 0, view);
+		loop_mix_player(g_scene.mus_ice, p_ice || p_slide, !active, &g_pl_vol[0]);
 	} else {
-		loop_mix(g_scene.mus_ice,   p_ice,   true, 0, 0, 0, view);
-		loop_mix(g_scene.mus_slide, p_slide, true, 0, 0, 0, view);
+		loop_mix_player(g_scene.mus_ice,   p_ice,   !active, &g_pl_vol[0]);
+		loop_mix_player(g_scene.mus_slide, p_slide, !active, &g_pl_vol[1]);
 	}
-	loop_mix(g_scene.mus_glide, p_glide, true, 0, 0, 0, view);
+	loop_mix_player(g_scene.mus_glide, p_glide, !active, &g_pl_vol[2]);
 
-	float ex = 0, ey = 0, ez = 0, best = -1.0f;
+	struct mover_cand top[MOVER_LOOP_SLOTS] = { { 0 } };
+	int ntop = 0;
 	for (int i = 0; active && i < sim.num_elevators; i++) {
 		const sim_elevator *e = &sim.elevators[i];
 		if (e->phase == 0)
 			continue;
-		float d = fabsf(e->cx + 0.5f - view.pos.x) + fabsf(e->cy + 0.5f - view.pos.y);
-		if (best < 0.0f || d < best) {
-			best = d; ex = e->cx + 0.5f; ey = e->cy + 0.5f; ez = e->z;
-		}
+		cand_insert(top, &ntop, i, e->cx + 0.5f, e->cy + 0.5f, e->z, view);
 	}
-	loop_mix(g_scene.mus_elevator, best >= 0.0f, false, ex, ey, ez, view);
+	mix_mover_pool(g_scene.mus_elevator, g_mv_elev, top, ntop, active);
 
-	best = -1.0f;
+	ntop = 0;
 	for (int i = 0; active && i < sim.num_platforms; i++) {
 		const sim_platform *pl = &sim.platforms[i];
 		if (pl->phase == 0)
 			continue;
 		float px = pl->hx + 0.5f + pl->dx * pl->t, py = pl->hy + 0.5f + pl->dy * pl->t;
-		float d = fabsf(px - view.pos.x) + fabsf(py - view.pos.y);
-		if (best < 0.0f || d < best) {
-			best = d; ex = px; ey = py; ez = (float)pl->hz;
-		}
+		cand_insert(top, &ntop, i, px, py, (float)pl->hz, view);
 	}
-	loop_mix(g_scene.mus_platform, best >= 0.0f, false, ex, ey, ez, view);
+	mix_mover_pool(g_scene.mus_platform, g_mv_plat, top, ntop, active);
 
-	best = -1.0f;
+	ntop = 0;
 	for (int i = 0; active && i < sim.num_bridges; i++) {
 		const sim_bridge *b = &sim.bridges[i];
 		if (!b->animating)
 			continue;
-		float d = fabsf(b->ox + 0.5f - view.pos.x) + fabsf(b->oy + 0.5f - view.pos.y);
-		if (best < 0.0f || d < best) {
-			best = d; ex = b->ox + 0.5f; ey = b->oy + 0.5f; ez = (float)b->oz;
-		}
+		cand_insert(top, &ntop, i, b->ox + 0.5f, b->oy + 0.5f, (float)b->oz, view);
 	}
-	loop_mix(g_scene.mus_bridge, best >= 0.0f, false, ex, ey, ez, view);
+	mix_mover_pool(g_scene.mus_bridge, g_mv_brdg, top, ntop, active);
 
 	/* bomb fuse retrigger: the nearest burning bomb keeps BombTick.wav going */
 	if (active && g_scene.snd_bombtick >= 0) {
-		best = -1.0f;
+		float ex = 0, ey = 0, ez = 0, best = -1.0f;
 		for (int i = 0; i < sim.num_bombs; i++) {
 			const sim_bomb *b = &sim.bombs[i];
 			if (!b->alive || b->boomed)
@@ -205,7 +332,7 @@ void audio_play_event(const sim_event *e, r_camera view, float t)
 	case SIM_EV_PICKUP: {
 		int cx = (int)e->x, cy = (int)e->y;
 		int pt = (cx >= 0 && cy >= 0 && cx < lvl.dim_x && cy < lvl.dim_y)
-		         ? lvl.tiles[cx][cy].pickup_type : 0;
+		         ? (sim.drop_grid[cx][cy] ? sim.drop_grid[cx][cy] : lvl.tiles[cx][cy].pickup_type) : 0;
 		int adn = (pt >= 0 && pt < 16) ? PT_TO_ADD[pt] : 0;
 		snd = adn ? g_scene.add_snd[adn][addvar] : g_scene.snd_pickup;
 		break;
@@ -225,13 +352,23 @@ void audio_play_event(const sim_event *e, r_camera view, float t)
 	case SIM_EV_OBSTACLE: snd = g_scene.snd_obstacle; break;   /* rock blown open */
 	case SIM_EV_ENEMYDIE: snd = g_scene.snd_ecaught; break;   /* enemy blast-death cry */
 	case SIM_EV_JUMPPAD:  snd = g_scene.snd_jumppad; break;   /* launch (silent if theme = NONE) */
+	case SIM_EV_PARASTART:
+		r_stop_sound(g_scene.snd_fall);   /* silence fall scream when chute deploys */
+		snd = g_scene.snd_parastart;
+		break;
 	case SIM_EV_ETHROW:   snd = g_scene.snd_ethrow;  break;   /* thrower hop (Kanone), positional */
 	case SIM_EV_DESTRUCT: snd = g_scene.snd_destruct; break;  /* collapsing field -> hole */
 	case SIM_EV_REGEN:    snd = g_scene.snd_regen;   break;   /* collapsing field regenerated */
 	case SIM_EV_TELEPORT: snd = g_scene.snd_teleport; break;  /* teleporter warp */
 	case SIM_EV_SWITCH:   snd = g_scene.snd_switch;  break;   /* bridge switch click */
+	case SIM_EV_ESPLAT:   snd = g_scene.snd_esplat;  break;   /* catcher splat-death */
+	case SIM_EV_TSPLAT:   snd = g_scene.snd_tsplat;  break;   /* thrower splat-death */
+	case SIM_EV_EFALL:    snd = g_scene.snd_efall;   break;   /* catcher void-fall */
+	case SIM_EV_TFALL:    snd = g_scene.snd_tfall;   break;   /* thrower void-fall */
 	}
 	if (e->type == SIM_EV_ESTEP || e->type == SIM_EV_ETHROW || e->type == SIM_EV_ENEMYDIE
+	    || e->type == SIM_EV_ESPLAT || e->type == SIM_EV_TSPLAT
+	    || e->type == SIM_EV_EFALL || e->type == SIM_EV_TFALL
 	    || e->type == SIM_EV_OBSTACLE || e->type == SIM_EV_DESTRUCT
 	    || e->type == SIM_EV_REGEN) {
 		float vol, pan;

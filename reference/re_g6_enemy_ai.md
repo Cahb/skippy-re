@@ -293,3 +293,16 @@ the exit/crystal/objective seek targets (§3) instead of always targeting the pl
 - Jump-pad-as-portal, elevator/platform alignment, teleporter-passive: **HIGH/MEDIUM**
   (from `tile_passable` + `is_cell_walkable` + the step-validation block).
 - Per-mode float `+0x66/+0x6a` meaning: **LOW** (unresolved).
+
+## Addendum — full verification of `spawn_enemy` (0x4172d0), types 2/3/5/7, and `is_cell_walkable` (0x401cd0)
+
+Direct inspection of `KaRoo/Karoo.exe.c` resolves the earlier §3/§5 guesses:
+- **`clip_rule >= 0x65` (101..104) is initial facing, NOT a skin variant**: `spawn_enemy` writes `enemy+0x14 (facing_direction) = clip_rule + 0x9c` (= `clip_rule - 100`, 1..4) and resets pathfinder mode to `0`.
+- **Death-drop pickups (`enemy+0x15a`)**: `clip_rule == 7` or `0x0b` (11) sets `drop_pickup = 1` (crystal; `0x0b` also increments total crystals `+0x42252`); `clip_rule == 0x4d` (77) sets `drop_pickup = 7` (heart). On death with `pos_z > 0.0`, `game_tick` stamps `drop_pickup` onto `tiles[cx][cy].pickup_type`.
+- **Type 2 (`FUN_0041b680(..., 7)`) = switch saboteur**: searches the registered `TT_SWITCH` table (`0x140543`, count `0x48b12`) for the nearest **active** (`+0x2ab7a4 != 0`) switch within Euclidean distance `< 7` (cap `100`); falls back to player with cap `50` if unreachable or `100` if none; suppresses thrower bombs (`ai_type != 2`).
+- **Type 3 (`FUN_0041b810(..., 5)`) = crystal eater**: searches for the nearest uncollected crystal (`pickup_type == 1`) within Euclidean distance `< 5` (cap `150`), falling back to player cap `100`. In `FUN_00412240` (`0x4122d5`), while idle at matching z on a crystal cell, it clears `pickup_type = 0` and plays crystal SFX.
+- **Type 5 = escort/leader-follow**: iterates active entities for `entity_mode == 2` (catcher), sets cap **`150`** (`0x96`), else sets idle flag `+0xef = 1`.
+- **Type 7 (`FUN_00412530`) = fleeing crystal-carrier**: scans all non-void (`type != 0`), unreserved (`entity_reservation == 0`) cells maximizing Euclidean distance from the player, cap **`150`** (`0x96`), else sets `+0xef = 1`; drops a crystal on death (`+0x15a = 1`).
+- **`is_cell_walkable` (`0x401cd0`)**: `pathobj+0x2a` is **`ai_type`** (written at end of `spawn_enemy`), not `entity_mode`:
+  - `ai_type == 7` blocks cells with `entity_reservation == 4` (player) or `3` (thrower).
+  - `ai_type == 2` blocks inactive `TT_SWITCH` cells (`active == 0 && entity_reservation != 4`).

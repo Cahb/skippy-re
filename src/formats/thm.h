@@ -41,13 +41,16 @@ typedef struct {
      * rates read as ~radians-per-millisecond. The generic applier turns these into the
      * per-frame spin/bob/pump instead of hand-coded sinf() constants. */
     bool  random_yaw;      /* RandomYAngle: random initial Y rotation per instance */
-    bool  specular;        /* Specular flag */
+    bool  lit;             /* Lit: pre-lit/self-lit (RE 0x40fa32 -> D3DDP_DONOTLIGHT; bypasses dir light) */
+    bool  specular;        /* Specular flag (RE 0x40faa2 -> D3DRENDERSTATE_SPECULARENABLE) */
     float rotate[3];       /* Rotate <x y z>: continuous spin rate per axis */
     bool  oscillate;       /* has an "Oscillate" */
     bool  oscillate_random;/* its 'random' sub-flag: random phase per instance */
     float osc[3];          /* Oscillate: [0]=amplitude [1]=speed [2]=phase offset */
     bool  pump;            /* has a "Pump" */
     float pump_p[2];       /* Pump: [0]=amplitude [1]=speed (scale pulse) */
+    bool  explode;         /* has an "Explode" (RE FUN_0040c110 0x40fb12) */
+    float explode_p[6];    /* Explode: [0]=spd_base [1]=spd_var [2]=fade_rate [3..5]=center(Y-up) */
     int  num_tex;
     thm_texture tex[THM_MAX_TEX];
 } thm_mesh;
@@ -99,12 +102,26 @@ enum {
     THM_BONUS_SLOW, THM_BONUS_SPEED, THM_BONUS_N
 };
 
-/* Environment Menu*TextColors pairs (per-item normal + highlight, 0xRRGGBB). */
+/* Environment Menu*TextColors pairs (all 25 directives from FUN_0040c110 0x464820..0x464acc;
+ * per-item [0]=normal, [1]=highlight, 0xRRGGBB). */
 enum {
     THM_MC_NEWGAME = 0, THM_MC_LOADGAME, THM_MC_HIGHSCORES, THM_MC_OPTIONS,
     THM_MC_CREDITS, THM_MC_QUIT,
     THM_MC_LOAD_ENTRIES, THM_MC_SAVE_ENTRIES, THM_MC_HS_ENTRIES,
+    THM_MC_OPT_CONTROL, THM_MC_OPT_VIDEO, THM_MC_OPT_AUDIO,
+    THM_MC_CTRL_ENTRIES, THM_MC_CTRL_CAMERA,
+    THM_MC_VID_REFLECTION, THM_MC_VID_SHADOW, THM_MC_VID_HIGHLIGHT, THM_MC_VID_PARTICLE,
+    THM_MC_AUD_3DSOUND, THM_MC_AUD_SOUNDVOL, THM_MC_AUD_CDMUSIC, THM_MC_AUD_CDVOL,
+    THM_MC_SUM_ENTRIES, THM_MC_SUM_NEXT, THM_MC_SUM_SAVE,
     THM_MC_N
+};
+
+/* Environment Fog mode (RE FUN_0040c110 0x40ed94..0x40efb7, D3DRENDERSTATE_FOGTABLEMODE). */
+enum {
+    THM_FOG_NONE   = 0,
+    THM_FOG_EXP    = 1,
+    THM_FOG_EXP2   = 2,
+    THM_FOG_LINEAR = 3,
 };
 
 typedef struct {
@@ -119,6 +136,12 @@ typedef struct {
     char       bonus_tex[THM_BONUS_N][THM_PATH]; /* Freeze/InverseControl/Protection/Slowdwon/Speed icons */
     unsigned   menu_color[THM_MC_N][2]; /* Menu*TextColors: [0]=normal [1]=highlight; 0 = unset */
     float      side_height;         /* Environment SideHeight: platform side/thickness depth */
+    /* Environment Fog: "Fog exp|exp2 <density> <AARRGGBB>" or "Fog linear <start> <end> <AARRGGBB>" */
+    int        fog_mode;            /* THM_FOG_* (0 = none/disabled) */
+    unsigned   fog_color;           /* 0x00RRGGBB (low 24 bits of D3DCOLOR hex) */
+    float      fog_density;         /* exp / exp2 density */
+    float      fog_start;           /* linear start distance */
+    float      fog_end;             /* linear end distance */
 } thm_theme;
 
 bool thm_load(const char *path, thm_theme *out);

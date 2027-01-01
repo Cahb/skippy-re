@@ -12,6 +12,7 @@
 #include "formats/leo.h"
 #include "formats/ani.h"
 #include "formats/par.h"
+#include "game/camera.h"        /* struct cam_obb */
 #include "sim/sim.h"
 
 /* one loaded sub-mesh ready to draw */
@@ -19,6 +20,8 @@ typedef struct {
     r_mesh mesh;
     r_tex  tex;
     r_tex  env_tex;      /* Environment reflection layer (e.g. John's helmet); -1 = none */
+    bool   prelit;       /* .thm "Lit" (D3DDP_DONOTLIGHT: self-lit/fullbright) */
+    bool   specular;     /* .thm "Specular" highlight flag */
     r_vec3 bmin, bmax;   /* model-space bbox (frame 0) */
 } draw_mesh;
 
@@ -57,8 +60,17 @@ struct obj_submesh {
 	r_tex        env_tex;            /* Environment reflection layer (tex w/ Environment); -1 none */
 	struct mesh_anim anim;           /* Rotate/Oscillate/Pump/RandomYAngle */
 	r_vec3       pos;                /* Position offset, theme Y-up -> world (x,-z,y) */
-	bool         additive;           /* SrcBlend One -> glow layer (drawn in additive pass) */
+	bool         additive;           /* SrcBlend/DestBlend One -> glow layer (additive pass) */
 	bool         alpha;              /* theme "Alpha" (SrcAlpha) -> cutout (alpha-test in opaque pass) */
+	bool         nozwrite;           /* .thm "NoZWrite" (disable depth write for this submesh) */
+	bool         has_blend;          /* explicit SrcBlend/DestBlend specified in .thm */
+	unsigned char src_bf, dst_bf;    /* R_BF_* blend factors */
+	bool         prelit;             /* .thm "Lit" (D3DDP_DONOTLIGHT: pre-lit/fullbright) */
+	bool         specular;           /* .thm "Specular" highlight flag */
+	bool         nomovestates;       /* .thm "NoMoveStates" (free-run clip on wall-clock) */
+	bool         explode;            /* .thm "Explode" shatter parameters */
+	float        explode_spd;
+	r_vec3       explode_center;
 	/* looping vertex animation from the Model's own .ani (e.g. Egypt flying-carpet
 	 * flutter, tepisch.ani): loops [afirst, afirst+acount) at afps. acount<=1 = static. */
 	int          afirst, acount;
@@ -74,6 +86,7 @@ struct obj_render {
 	 * flare). Drawn in the additive pass. */
 	struct { r_tex tex; float size; r_vec3 pos; } bb[THM_MAX_MESHES];
 	int          nbb;
+	bool         noshadow;           /* every Model sub-mesh marked NoShadow in .thm */
 };
 
 /* one placed .par emitter: a decoded system + its sprite, an anchor, and a
@@ -99,11 +112,14 @@ struct field_layer {
 	r_tex         tex;
 	unsigned char blend;      /* FL_* */
 	unsigned char cond;       /* THM_COND_NONE / _ACTIVE / _INACTIVE */
+	bool          nozwrite;   /* .thm NoZWrite */
+	bool          has_blend;  /* explicit SrcBlend/DestBlend */
+	unsigned char src_bf, dst_bf; /* R_BF_* */
 	float         turn;       /* UV spin rate (rad/ms) */
 	float         scroll[2];  /* UV pan rate (units/ms) */
 	float         pulse;      /* additive brightness pulse rate (rad/ms) */
 	float         wobble[3];  /* UV warp: speed, ampU, ampV */
-	float         flash[3];   /* exit self-flash (param 3 = the phase offset) */
+	float         flash[3];   /* exit Flash: [0]=scale [1]=rate(cyc/ms) [2]=dir_mode(1..4) */
 };
 struct field_stack { int n; struct field_layer l[6]; };
 
@@ -111,8 +127,14 @@ struct field_stack { int n; struct field_layer l[6]; };
 struct scene {
 	r_tex        sky[6];                 /* skybox faces */
 	r_tex        tex_plate, tex_side, tex_exit;
+	r_tex        tex_shadow;             /* Textures\shadow.tga (or radial fallback) for blob shadows */
+	bool         john_noshadow, catcher_noshadow, thrower_noshadow;
 	bool         side_alpha;             /* Side is a theme-Alpha full-image cutout (Water SIDE64 vine curtain) */
 	float        thk;                    /* platform thickness (theme SideHeight) */
+	/* Environment Fog resolved from .thm (RE FUN_0040c110 0x40ed94..0x40efb7) */
+	int          fog_mode;               /* THM_FOG_* / R_FOG_* */
+	r_color      fog_color;
+	float        fog_start, fog_end, fog_density;
 	/* generic .thm Field-layer stacks (per tile type + the mover top panes): the
 	 * theme's ordered texture list, each layer with its own blend/condition/anim,
 	 * drawn base-first across the opaque/alpha/additive passes. Replaces the old
@@ -125,10 +147,8 @@ struct scene {
 	par_system   destruct_fx_par;        /* DestructFieldFX (slot 14): crumb burst when a 0x0d tile collapses */
 	r_tex        destruct_fx_tex;        /* its sprite (e.g. Candy kruemel16); -1 = no DestructFieldFX */
 	int          destruct_fx_blend;      /* R_BLEND_ALPHA (kruemel is SrcAlpha) or ADD */
-	r_mesh       crystal_mesh;
-	r_tex        crystal_tex;
+	struct obj_render crystal_obj;       /* Crystal (slot 19): gem mesh + Billboard glow + anim + Position */
 	r_color      crystal_color;          /* gem tint -> glow + pickup sparks (per theme) */
-	struct mesh_anim crystal_anim;       /* gem spin/bob from the theme (Rotate/Oscillate/RandomYAngle) */
 	/* CrystalFX: a notMovable spark bound to the gem, drawn attached at its animated
 	 * transform (not a world-pool emitter). Data-driven from the theme CrystalFX .par. */
 	r_tex        crystal_fx_tex;         /* its sprite (e.g. star3_32); -1 = no CrystalFX */
@@ -138,17 +158,19 @@ struct scene {
 	struct obj_render stair_obj;         /* Stair (5-8): Treppe.mdl + Treppe_Kerzen.mdl candle holders */
 	r_mesh       glue_mesh;              /* glue overlay Model (e.g. Castle spinnweben webs) */
 	r_tex        glue_tex;               /* base goo (Field cond 0, e.g. kleb) / Castle web */
+	bool         glue_prelit, glue_specular;
 	r_tex        glue_fresh_tex;         /* Field InActive overlay (never stepped, e.g. rahmen64 outline) */
 	r_tex        glue_spent_tex;         /* Field Active overlay (stepped, e.g. rahmen_gitter64 grid) */
 	float        glue_wobble[3];         /* base goo's theme Wobble params: speed, ampU, ampV */
 	r_mesh       catcher_mesh;           /* enemy (theme slot 1, e.g. Forest frosch/frog) */
 	r_tex        catcher_tex;
+	bool         catcher_prelit, catcher_specular, catcher_nomovestates;
+	bool         catcher_explode;
+	float        catcher_explode_spd;
+	r_vec3       catcher_explode_center;
 	int          catcher_frames;
 	ani_set      catcher_anim;
-	r_mesh       bomb_mesh;              /* Bomb model (slot 22) — live/flying bombs */
-	r_tex        bomb_tex;
-	r_mesh       bomb_glow_mesh;         /* Bomb 2nd mesh (e.g. Space bomb01_gl) — additive "lasery" glow */
-	r_tex        bomb_glow_tex;
+	struct obj_render bomb_obj;          /* Bomb (slot 22): body + additive halo + Rotate + Explode */
 	struct obj_render obstacle_obj;      /* destructible rock (slot 33) on type-0x17 tiles (all sub-meshes) */
 	float        obstacle_shatter[JJM_MAX_DIM][JJM_MAX_DIM];  /* >0 = mid Explode shatter */
 	struct obj_render platform_obj;      /* horizontal mover (slot 7) */
@@ -160,6 +182,12 @@ struct scene {
 	r_mesh       thrower_mesh[THROWER_MAX_MESH];
 	r_tex        thrower_mtex[THROWER_MAX_MESH];
 	bool         thrower_madd[THROWER_MAX_MESH];   /* additive glow layer */
+	bool         thrower_mprelit[THROWER_MAX_MESH];
+	bool         thrower_mspec[THROWER_MAX_MESH];
+	bool         thrower_mexplode[THROWER_MAX_MESH];
+	float        thrower_mexp_spd[THROWER_MAX_MESH];
+	r_vec3       thrower_mexp_cen[THROWER_MAX_MESH];
+	bool         thrower_nomovestates;
 	int          thrower_nmesh;
 	int          thrower_frames;         /* Kanone.mdl frame count (meshes share it) */
 	ani_set      thrower_anim;           /* Kanone.ani clips (WALK_FORWARD + stairs) */
@@ -179,6 +207,7 @@ struct scene {
 	int          john_glide_n;
 	r_tex        bonus_tex[THM_BONUS_N]; /* bonus-timer ring icons (env Freeze..Speed) */
 	int          bonus_w[THM_BONUS_N], bonus_h[THM_BONUS_N];
+	unsigned     th_hud_color[2];            /* theme HUDTextColors (0 = unset) */
 	unsigned     th_menu_color[THM_MC_N][2]; /* theme Menu*TextColors (0 = unset) */
 	r_tex        menu_selector;          /* SELECTOR.TGA: the boxing-glove selection marker */
 	int          menu_selector_w, menu_selector_h;
@@ -191,14 +220,22 @@ struct scene {
 	r_sound      snd_bombtick, snd_explode; /* fuse burn + detonation */
 	r_sound      snd_destruct, snd_regen;    /* DestructField collapse (DestructStart) + regen (DestructRegen) */
 	r_sound      snd_obstacle, snd_ecaught;   /* obstacle blown open (Obstacle) + enemy blast-death (ExplosionCatcher) */
+	r_sound      snd_esplat, snd_tsplat;      /* catcher / thrower splat-death (SplatCatcher / SplatThrower) */
+	r_sound      snd_efall, snd_tfall;        /* catcher / thrower void-fall (FallCatcher / FallThrower) */
 	r_sound      snd_jumppad;                 /* jump-pad launch (MoveJumpPad; NONE in some themes) */
+	r_sound      snd_parastart;               /* paraglide deploy one-shot (MoveParaglidingStart) */
 	r_sound      snd_ethrow;                   /* thrower hop (MoveThrower — e.g. Castle cannon Kanone.wav) */
 	r_sound      snd_teleport;                /* teleporter warp (Teleporter) */
 	r_sound      snd_timeout, snd_lastsec;   /* global: time-up + final-10s per-second tick */
 	/* sustained state loops (original: DSBPLAY_LOOPING buffers), gapless streams
-	 * mixed each frame by audio_update_loops; -1 = theme has none (NONE). */
+	 * mixed each frame by audio_update_loops; -1 = theme has none (NONE).
+	 * Movers pool MOVER_LOOP_SLOTS streams so up to 3 simultaneous elevators,
+	 * platforms, or bridges play with independent 3D stereo pan and smooth gain. */
 	r_music      mus_slide, mus_ice, mus_glide;           /* player chute / ice run / paraglide */
-	r_music      mus_elevator, mus_platform, mus_bridge;  /* mover travel hums (Space, Egypt) */
+#define MOVER_LOOP_SLOTS 3
+	r_music      mus_elevator[MOVER_LOOP_SLOTS];          /* mover travel hums (Space, Egypt) */
+	r_music      mus_platform[MOVER_LOOP_SLOTS];
+	r_music      mus_bridge[MOVER_LOOP_SLOTS];
 	r_sound      snd_levelcomplete;          /* clapping when you enter the open exit */
 	r_sound      add_snd[11][3];             /* ADD01..ADD10, variants A/B/C (pickup + exit-open announce) */
 	r_tex        fx_star;                /* star3_32 sparkle (crystal glow + pickup burst) */
@@ -214,6 +251,9 @@ struct scene {
 	r_vec3       leo_amb_pos[LEO_MAX_SOUNDS];
 	int          leo_amb_n;
 	leo_scene    leo;                    /* extra 3D objects */
+	/* static .leo Model OBBs for camera occlusion avoidance (RE FUN_00423240). */
+	struct cam_obb leo_obbs[LEO_MAX_OBJECTS];
+	int          leo_obb_n;
 	/* per-.leo-object animation: an all-frames mesh (r_upload_anim) + the loop clip, for
 	 * props with an "ANI <path>" (butterflies flap, castle flags wave, fish/ray swim).
 	 * leo_amesh[i] < 0 = static (drawn via mesh_cached frame 0). */

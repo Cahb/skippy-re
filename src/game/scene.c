@@ -2,6 +2,7 @@
  * render loop and input stay there; everything that (re)builds a level lives here. */
 #include "game/scene.h"
 #include "game/assets.h"
+#include "game/audio.h"
 #include "game/fx.h"
 #include "formats/mdl.h"
 #include "formats/tga.h"
@@ -65,17 +66,29 @@ static void load_sounds(const char *b, const thm_theme *th)
 		g_scene.mus_ice = g_scene.mus_slide;
 	if (g_scene.mus_slide < 0)   /* and vice versa: no chute sound -> reuse the ice slip */
 		g_scene.mus_slide = g_scene.mus_ice;
-	g_scene.mus_glide    = load_theme_music(b, th, "MoveParagliding");
-	g_scene.mus_elevator = load_theme_music(b, th, "Elevator");       /* Space/Egypt only */
-	g_scene.mus_platform = load_theme_music(b, th, "Platform");
-	g_scene.mus_bridge   = load_theme_music(b, th, "Bridge");         /* Space only */
+	g_scene.mus_glide = load_theme_music(b, th, "MoveParagliding");
+	/* pool up to MOVER_LOOP_SLOTS streams per mover kind (skip slots 1..N-1 if theme has NONE) */
+	for (int s = 0; s < MOVER_LOOP_SLOTS; s++) {
+		g_scene.mus_elevator[s] = (s == 0 || g_scene.mus_elevator[0] >= 0)
+		                          ? load_theme_music(b, th, "Elevator") : -1;
+		g_scene.mus_platform[s] = (s == 0 || g_scene.mus_platform[0] >= 0)
+		                          ? load_theme_music(b, th, "Platform") : -1;
+		g_scene.mus_bridge[s]   = (s == 0 || g_scene.mus_bridge[0] >= 0)
+		                          ? load_theme_music(b, th, "Bridge") : -1;
+	}
+	audio_loops_reset();
 	g_scene.snd_bombtick = load_theme_sound(b, th, "BombTick");
 	g_scene.snd_explode  = load_theme_sound(b, th, "ExplosionBomb");
 	g_scene.snd_destruct = load_theme_sound(b, th, "DestructStart");     /* DestructField collapse */
 	g_scene.snd_regen    = load_theme_sound(b, th, "DestructRegen");     /* DestructField regenerate */
 	g_scene.snd_obstacle = load_theme_sound(b, th, "Obstacle");          /* 0x17 obstacle blown open */
 	g_scene.snd_ecaught  = load_theme_sound(b, th, "ExplosionCatcher");  /* enemy killed by a blast */
+	g_scene.snd_esplat   = load_theme_sound(b, th, "SplatCatcher");      /* catcher splat-death */
+	g_scene.snd_tsplat   = load_theme_sound(b, th, "SplatThrower");      /* thrower splat-death */
+	g_scene.snd_efall    = load_theme_sound(b, th, "FallCatcher");       /* catcher void-fall */
+	g_scene.snd_tfall    = load_theme_sound(b, th, "FallThrower");       /* thrower void-fall */
 	g_scene.snd_jumppad  = load_theme_sound(b, th, "MoveJumpPad");       /* NONE in some themes (silent) */
+	g_scene.snd_parastart = load_theme_sound(b, th, "MoveParaglidingStart"); /* chute deploy one-shot */
 	g_scene.snd_ethrow   = load_theme_sound(b, th, "MoveThrower");       /* distinct from MoveCatcher */
 	if (g_scene.snd_ethrow < 0) g_scene.snd_ethrow = g_scene.snd_emove;                     /* fall back to the catcher hop */
 	g_scene.snd_teleport = load_theme_sound(b, th, "Teleporter");        /* teleporter warp */
@@ -99,6 +112,24 @@ static void load_sounds(const char *b, const thm_theme *th)
 	 * needs a level-complete transition we don't have yet. So SIM_EV_EXITOPEN is
 	 * kept as a game-moment marker but plays nothing for now. */
 	g_scene.snd_exit = -1;
+}
+
+/* map D3DBLEND keyword (from .thm / .leo) to R_BF_*; fallback to `def` if empty/unknown */
+static int blend_factor_of(const char *s, int def)
+{
+	if (!s || !s[0]) return def;
+	if (strcasecmp(s, "zero") == 0)            return R_BF_ZERO;
+	if (strcasecmp(s, "one") == 0)             return R_BF_ONE;
+	if (strcasecmp(s, "srccolor") == 0)        return R_BF_SRCCOLOR;
+	if (strcasecmp(s, "invsrccolor") == 0)     return R_BF_INVSRCCOLOR;
+	if (strcasecmp(s, "srcalpha") == 0)        return R_BF_SRCALPHA;
+	if (strcasecmp(s, "invsrcalpha") == 0)     return R_BF_INVSRCALPHA;
+	if (strcasecmp(s, "destalpha") == 0)       return R_BF_DESTALPHA;
+	if (strcasecmp(s, "invdestalpha") == 0)    return R_BF_INVDESTALPHA;
+	if (strcasecmp(s, "destcolor") == 0)       return R_BF_DESTCOLOR;
+	if (strcasecmp(s, "invdestcolor") == 0)    return R_BF_INVDESTCOLOR;
+	if (strcasecmp(s, "srcalphasat") == 0)     return R_BF_SRCALPHASAT;
+	return def;
 }
 
 /* resolve a slot's Field texture STACK into draw-ready layers, in declaration
@@ -127,9 +158,18 @@ static void load_field_stack(const char *base, const thm_theme *th, int slot,
 				L->tex = load_tex_rel_alpha(base, tx->tga);
 				if (L->tex < 0)
 					continue;
-				L->blend = strcasecmp(tx->src_blend, "one") == 0 ? FL_ADD
-				         : (tx->alpha || strcasecmp(tx->src_blend, "srcalpha") == 0)
+				bool has_blend = (tx->src_blend[0] != 0 || tx->dest_blend[0] != 0);
+				bool is_add = strcasecmp(tx->src_blend, "one") == 0
+				           || strcasecmp(tx->dest_blend, "one") == 0;
+				L->blend = is_add ? FL_ADD
+				         : (tx->alpha || strcasecmp(tx->src_blend, "srcalpha") == 0 || has_blend)
 				           ? FL_ALPHA : FL_OPAQUE;
+				L->has_blend = has_blend;
+				L->src_bf = (unsigned char)blend_factor_of(tx->src_blend,
+				                is_add ? R_BF_ONE : R_BF_SRCALPHA);
+				L->dst_bf = (unsigned char)blend_factor_of(tx->dest_blend,
+				                is_add ? R_BF_ONE : R_BF_INVSRCALPHA);
+				L->nozwrite = tx->nozwrite;
 				L->cond = (unsigned char)tx->condition;
 				L->turn = tx->turn;
 				L->scroll[0] = tx->scroll[0];
@@ -174,6 +214,53 @@ static void load_tiles(const char *base, thm_theme *th)
 	g_scene.tex_side  = g_scene.side_alpha ? load_tex_rel_alpha(base, side_rel) : load_tex_rel(base, side_rel);
 	g_scene.tex_exit  = load_tex_rel(base, exit_rel);
 	g_scene.thk = (th->side_height > 0.0f) ? th->side_height : 0.1875f;
+	g_scene.fog_mode    = th->fog_mode;
+	g_scene.fog_color   = (r_color){
+		(uint8_t)((th->fog_color >> 16) & 0xffu),
+		(uint8_t)((th->fog_color >> 8) & 0xffu),
+		(uint8_t)(th->fog_color & 0xffu),
+		255
+	};
+	g_scene.fog_start   = th->fog_start;
+	g_scene.fog_end     = th->fog_end;
+	g_scene.fog_density = th->fog_density;
+
+	/* Ground blob shadow texture (RE scene_init_load_assets 0x426000: Textures\shadow.tga).
+	 * Honor real 32-bpp alpha; for 24-bpp shadow maps, convert dark-on-white or bright-on-black
+	 * luminance into a black alpha mask; synthesize a soft 32x32 radial blob if absent. */
+	g_scene.tex_shadow = -1;
+	{
+		char sp[1024];
+		tga_image simg;
+		if (asset_resolve(base, "Textures\\shadow.tga", sp, sizeof sp) && tga_load(sp, &simg)) {
+			if (!simg.has_alpha && simg.width > 0 && simg.height > 0) {
+				int corner = (simg.rgba[0] + simg.rgba[1] + simg.rgba[2]) / 3;
+				bool white_bg = (corner > 128);
+				int n = simg.width * simg.height;
+				for (int i = 0; i < n; i++) {
+					int lum = (simg.rgba[i*4] + simg.rgba[i*4+1] + simg.rgba[i*4+2]) / 3;
+					int a = white_bg ? (255 - lum) : lum;
+					simg.rgba[i*4] = simg.rgba[i*4+1] = simg.rgba[i*4+2] = 0;
+					simg.rgba[i*4+3] = (uint8_t)a;
+				}
+			}
+			g_scene.tex_shadow = r_load_texture_rgba(simg.rgba, simg.width, simg.height);
+			tga_free(&simg);
+		} else {
+			uint8_t blob[32 * 32 * 4];
+			for (int y = 0; y < 32; y++)
+				for (int x = 0; x < 32; x++) {
+					float u = ((float)x + 0.5f) / 16.0f - 1.0f;
+					float v = ((float)y + 0.5f) / 16.0f - 1.0f;
+					float r2 = u * u + v * v;
+					float f = r2 < 1.0f ? (1.0f - r2) * (1.0f - r2) : 0.0f;
+					int k = (y * 32 + x) * 4;
+					blob[k] = blob[k + 1] = blob[k + 2] = 0;
+					blob[k + 3] = (uint8_t)(f * 200.0f);
+				}
+			g_scene.tex_shadow = r_load_texture_rgba(blob, 32, 32);
+		}
+	}
 
 	/* generic Field-layer stacks. Every special tile top is the theme's OWN
 	 * ordered texture stack, resolved once here and drawn per-layer across the
@@ -240,6 +327,7 @@ static void load_hud(const char *base, thm_theme *th)
 		g_scene.hud_radar = r_load_texture_rgba(im.rgba, im.width, im.height);
 		tga_free(&im);
 	}
+	memcpy(g_scene.th_hud_color, th->hud_text_color, sizeof g_scene.th_hud_color);
 	memcpy(g_scene.th_menu_color, th->menu_color, sizeof g_scene.th_menu_color);
 
 	/* SELECTOR.TGA: the boxing-glove pair flanking the selected menu row */
@@ -390,10 +478,13 @@ static void load_obj(const char *base, const thm_object *ob, struct obj_render *
 	tga_image im;
 	o->n = 0;
 	o->nbb = 0;
+	o->noshadow = true;
 	for (int mi = 0; mi < ob->num_meshes && o->n < THM_MAX_MESHES; mi++) {
 		const thm_mesh *tm = &ob->meshes[mi];
 		if (!tm->mesh[0])
 			continue;                          /* Field (engine quad), not a .mdl */
+		if (tm->num_tex == 0 || !tm->tex[0].noshadow)
+			o->noshadow = false;
 		mdl_model mdl;
 		if (!(asset_resolve(base, tm->mesh, p, sizeof p) && mdl_load(p, &mdl)))
 			continue;
@@ -421,13 +512,30 @@ static void load_obj(const char *base, const thm_object *ob, struct obj_render *
 		if (tm->num_tex > 0 && tm->tex[0].tga[0]
 		    && asset_resolve(base, tm->tex[0].tga, p, sizeof p) && tga_load(p, &im)) {
 			sm->tex = r_load_texture_rgba(im.rgba, im.width, im.height);
+			if (tm->tex[0].wrap && sm->tex >= 0)
+				r_texture_repeat(sm->tex);
 			tga_free(&im);
 		}
 		sm->anim = mesh_anim_of(tm);
 		sm->pos = (r_vec3){ tm->pos[0], -tm->pos[2], tm->pos[1] };   /* theme Y-up -> world */
-		sm->additive = tm->num_tex > 0 && strcasecmp(tm->tex[0].src_blend, "one") == 0;
+		sm->has_blend = tm->num_tex > 0
+		             && (tm->tex[0].src_blend[0] != 0 || tm->tex[0].dest_blend[0] != 0);
+		sm->additive = tm->num_tex > 0
+		            && (strcasecmp(tm->tex[0].src_blend, "one") == 0
+		                || strcasecmp(tm->tex[0].dest_blend, "one") == 0);
+		sm->src_bf = (unsigned char)blend_factor_of(tm->num_tex > 0 ? tm->tex[0].src_blend : "",
+		                sm->additive ? R_BF_ONE : R_BF_SRCALPHA);
+		sm->dst_bf = (unsigned char)blend_factor_of(tm->num_tex > 0 ? tm->tex[0].dest_blend : "",
+		                sm->additive ? R_BF_ONE : R_BF_INVSRCALPHA);
 		sm->alpha = tm->num_tex > 0 && !sm->additive
 		            && (tm->tex[0].alpha || strcasecmp(tm->tex[0].src_blend, "srcalpha") == 0);
+		sm->nozwrite = tm->num_tex > 0 && tm->tex[0].nozwrite;
+		sm->prelit = tm->lit;
+		sm->specular = tm->specular;
+		sm->nomovestates = tm->nomovestates;
+		sm->explode = tm->explode;
+		sm->explode_spd = tm->explode_p[0];
+		sm->explode_center = (r_vec3){ tm->explode_p[3], -tm->explode_p[5], tm->explode_p[4] };
 		/* Environment reflection layer (e.g. reflect_stark32): a 2nd texture flagged
 		 * Environment, drawn additively sphere-mapped over the mesh for a metallic shine. */
 		sm->env_tex = -1;
@@ -461,15 +569,19 @@ static void load_slot_obj(const char *base, const thm_theme *th, int slot, struc
 		}
 }
 
-/* crystal gem (theme slot 19; the glow Billboard is skipped by the parser) */
+/* crystal gem (theme slot 19): unified onto obj_render so its Model sub-meshes,
+ * Position offset, Rotate/Oscillate/RandomYAngle, Environment, and Billboard glow
+ * (e.g. Forest licht01) are all data-driven via draw_obj(). */
 static void load_crystal_obj(const char *base, thm_theme *th)
 {
 	char p[1024];
 	tga_image im;
 
-	g_scene.crystal_mesh = -1;
-	g_scene.crystal_tex = -1;
-	g_scene.crystal_anim = (struct mesh_anim){ 0 };
+	memset(&g_scene.crystal_obj, 0, sizeof g_scene.crystal_obj);
+	load_slot_obj(base, th, THM_SLOT_CRYSTAL, &g_scene.crystal_obj);
+	/* fallback +0.25 hover only when the .thm omits Position Z on the gem mesh */
+	if (g_scene.crystal_obj.n > 0 && fabsf(g_scene.crystal_obj.sm[0].pos.z) < 1e-4f)
+		g_scene.crystal_obj.sm[0].pos.z = 0.25f;
 	for (int o = 0; o < th->num_objects; o++) {
 		if (th->objects[o].slot != THM_SLOT_CRYSTAL)
 			continue;
@@ -478,13 +590,8 @@ static void load_crystal_obj(const char *base, thm_theme *th)
 			thm_mesh *tm = &ob->meshes[mi];
 			if (!tm->mesh[0])
 				continue;
-			g_scene.crystal_anim = mesh_anim_of(tm);   /* gem spin/bob from the theme */
 			mdl_model mdl;
 			if (asset_resolve(base, tm->mesh, p, sizeof p) && mdl_load(p, &mdl)) {
-				g_scene.crystal_mesh = r_upload_mesh(mdl_frame(&mdl, 0), (int)mdl.num_verts);
-				/* centre the bound CrystalFX spark on the gem's geometry rather than the
-				 * .par spawn height (which sits a touch high vs how we place the gem). Use
-				 * the true vertex Z bbox — the frame header pads a pivot at Z=0. */
 				const mdl_vertex *fv = mdl_frame(&mdl, 0);
 				float zmn = 1e9f, zmx = -1e9f;
 				for (uint32_t v = 0; v < mdl.num_verts; v++) {
@@ -495,7 +602,11 @@ static void load_crystal_obj(const char *base, thm_theme *th)
 					g_scene.crystal_fx_up = (zmn + zmx) * 0.5f;
 				mdl_free(&mdl);
 			}
-			if (tm->num_tex > 0 && tm->tex[0].tga[0] && asset_resolve(base, tm->tex[0].tga, p, sizeof p) && tga_load(p, &im)) { g_scene.crystal_tex = r_load_texture_rgba(im.rgba, im.width, im.height); g_scene.crystal_color = dominant_color(&im, g_scene.crystal_color); tga_free(&im); }
+			if (tm->num_tex > 0 && tm->tex[0].tga[0]
+			    && asset_resolve(base, tm->tex[0].tga, p, sizeof p) && tga_load(p, &im)) {
+				g_scene.crystal_color = dominant_color(&im, g_scene.crystal_color);
+				tga_free(&im);
+			}
 			break;
 		}
 		break;
@@ -511,6 +622,8 @@ static void load_glue_obj(const char *base, thm_theme *th)
 
 	g_scene.glue_mesh = -1;
 	g_scene.glue_tex = -1;
+	g_scene.glue_prelit = false;
+	g_scene.glue_specular = false;
 	for (int o = 0; o < th->num_objects; o++) {
 		if (th->objects[o].slot != THM_SLOT_GLUE)
 			continue;
@@ -519,6 +632,8 @@ static void load_glue_obj(const char *base, thm_theme *th)
 			thm_mesh *tm = &ob->meshes[mi];
 			if (!tm->mesh[0])           /* skip the Field; want the .mdl Model */
 				continue;
+			g_scene.glue_prelit = tm->lit;
+			g_scene.glue_specular = tm->specular;
 			mdl_model mdl;
 			if (asset_resolve(base, tm->mesh, p, sizeof p) && mdl_load(p, &mdl)) { g_scene.glue_mesh = r_upload_mesh(mdl_frame(&mdl, 0), (int)mdl.num_verts); mdl_free(&mdl); }
 			if (tm->num_tex > 0 && tm->tex[0].tga[0] && asset_resolve(base, tm->tex[0].tga, p, sizeof p) && tga_load(p, &im)) { g_scene.glue_tex = r_load_texture_rgba(im.rgba, im.width, im.height); r_texture_repeat(g_scene.glue_tex); tga_free(&im); }
@@ -627,6 +742,13 @@ static void load_catcher(const char *base, thm_theme *th)
 
 	g_scene.catcher_mesh = -1;
 	g_scene.catcher_tex = -1;
+	g_scene.catcher_prelit = false;
+	g_scene.catcher_specular = false;
+	g_scene.catcher_nomovestates = false;
+	g_scene.catcher_explode = false;
+	g_scene.catcher_explode_spd = 1.5f;
+	g_scene.catcher_explode_center = (r_vec3){ 0, 0, 0 };
+	g_scene.catcher_noshadow = false;
 	g_scene.catcher_frames = 1;
 	memset(&g_scene.catcher_anim, 0, sizeof g_scene.catcher_anim);
 	for (int o = 0; o < th->num_objects; o++) {
@@ -637,6 +759,12 @@ static void load_catcher(const char *base, thm_theme *th)
 			thm_mesh *tm = &ob->meshes[mi];
 			if (!tm->mesh[0])
 				continue;
+			g_scene.catcher_prelit = tm->lit;
+			g_scene.catcher_specular = tm->specular;
+			g_scene.catcher_nomovestates = tm->nomovestates;
+			g_scene.catcher_explode = tm->explode;
+			g_scene.catcher_explode_spd = tm->explode_p[0];
+			g_scene.catcher_explode_center = (r_vec3){ tm->explode_p[3], -tm->explode_p[5], tm->explode_p[4] };
 			mdl_model mdl;
 			if (asset_resolve(base, tm->mesh, p, sizeof p) && mdl_load(p, &mdl)) {
 				g_scene.catcher_mesh = r_upload_anim(mdl.verts, (int)mdl.num_verts, mdl.num_frames);
@@ -647,6 +775,8 @@ static void load_catcher(const char *base, thm_theme *th)
 			for (int ti = 0; ti < tm->num_tex; ti++)
 				if (tm->tex[ti].condition == THM_COND_NONE
 				    || tm->tex[ti].condition == THM_COND_ALIVE) { ci = ti; break; }
+			if (ci >= 0)
+				g_scene.catcher_noshadow = tm->tex[ci].noshadow;
 			if (ci >= 0 && tm->tex[ci].tga[0] && asset_resolve(base, tm->tex[ci].tga, p, sizeof p) && tga_load(p, &im)) {
 				g_scene.catcher_tex = r_load_texture_rgba(im.rgba, im.width, im.height);
 				tga_free(&im);
@@ -667,6 +797,8 @@ static void load_thrower(const char *base, thm_theme *th)
 	tga_image im;
 
 	g_scene.thrower_nmesh = 0;
+	g_scene.thrower_noshadow = true;
+	g_scene.thrower_nomovestates = false;
 	g_scene.thrower_frames = 1;
 	g_scene.thrower_off_z = 0.0f;
 	memset(&g_scene.thrower_anim, 0, sizeof g_scene.thrower_anim);
@@ -681,6 +813,10 @@ static void load_thrower(const char *base, thm_theme *th)
 			thm_mesh *tm = &ob->meshes[mi];
 			if (!tm->mesh[0])
 				continue;
+			if (tm->nomovestates)
+				g_scene.thrower_nomovestates = true;
+			if (tm->num_tex == 0 || !tm->tex[0].noshadow)
+				g_scene.thrower_noshadow = false;
 			mdl_model mdl;
 			r_mesh m = -1;
 			if (asset_resolve(base, tm->mesh, p, sizeof p) && mdl_load(p, &mdl)) {
@@ -697,7 +833,14 @@ static void load_thrower(const char *base, thm_theme *th)
 			int idx = g_scene.thrower_nmesh++;
 			g_scene.thrower_mesh[idx] = m;
 			g_scene.thrower_mtex[idx] = mt;
-			g_scene.thrower_madd[idx] = tm->num_tex > 0 && strcasecmp(tm->tex[0].src_blend, "one") == 0;
+			g_scene.thrower_madd[idx] = tm->num_tex > 0
+			    && (strcasecmp(tm->tex[0].src_blend, "one") == 0
+			        || strcasecmp(tm->tex[0].dest_blend, "one") == 0);
+			g_scene.thrower_mprelit[idx] = tm->lit;
+			g_scene.thrower_mspec[idx] = tm->specular;
+			g_scene.thrower_mexplode[idx] = tm->explode;
+			g_scene.thrower_mexp_spd[idx] = tm->explode_p[0];
+			g_scene.thrower_mexp_cen[idx] = (r_vec3){ tm->explode_p[3], -tm->explode_p[5], tm->explode_p[4] };
 			if (!g_scene.thrower_anim.clips[ANI_WALK_FWD].present && tm->anim[0]
 			    && asset_resolve(base, tm->anim, p, sizeof p))
 				ani_load(p, &g_scene.thrower_anim);
@@ -727,31 +870,12 @@ static void load_pickups(const char *base, thm_theme *th)
 	load_slot_obj(base, th, 24, &g_scene.surprise_obj);   /* surprise box (pickup 255) */
 }
 
+/* Bomb (slot 22): unified onto obj_render so body, Space's additive glow shell,
+ * Rotate spin, Explode params, Lit/Specular, and NoShadow are all .thm-driven. */
 static void load_bomb(const char *base, thm_theme *th)
 {
-	char p[1024];
-	tga_image im;
-
-	load_slot_model(base, th, THM_SLOT_BOMB, &g_scene.bomb_mesh, &g_scene.bomb_tex);   /* live bomb model */
-	/* Bomb's optional 2nd mesh = an additive glow shell (Space bomb01_gl "lasery" halo) */
-	g_scene.bomb_glow_mesh = -1;
-	g_scene.bomb_glow_tex = -1;
-	for (int o = 0; o < th->num_objects; o++) {
-		if (th->objects[o].slot != THM_SLOT_BOMB || th->objects[o].num_meshes < 2)
-			continue;
-		thm_mesh *tm = &th->objects[o].meshes[1];
-		mdl_model mdl;
-		if (tm->mesh[0] && asset_resolve(base, tm->mesh, p, sizeof p) && mdl_load(p, &mdl)) {
-			g_scene.bomb_glow_mesh = r_upload_mesh(mdl_frame(&mdl, 0), (int)mdl.num_verts);
-			mdl_free(&mdl);
-		}
-		if (tm->num_tex > 0 && tm->tex[0].tga[0]
-		    && asset_resolve(base, tm->tex[0].tga, p, sizeof p) && tga_load(p, &im)) {
-			g_scene.bomb_glow_tex = r_load_texture_rgba(im.rgba, im.width, im.height);
-			tga_free(&im);
-		}
-		break;
-	}
+	memset(&g_scene.bomb_obj, 0, sizeof g_scene.bomb_obj);
+	load_slot_obj(base, th, THM_SLOT_BOMB, &g_scene.bomb_obj);
 }
 
 static void load_actors(const char *base, thm_theme *th)
@@ -778,9 +902,30 @@ static void load_leo_props(const char *base)
 	if (asset_resolve(base, rel, p, sizeof p))
 		leo_load(p, &g_scene.leo);
 	/* .leo anim-mesh cache was cleared by assets_reset_caches() at scene start */
+	g_scene.leo_obb_n = 0;
 	for (int i = 0; i < g_scene.leo.num; i++) {
-		mesh_cached(base, g_scene.leo.objs[i].model);
-		tex_cached(base, g_scene.leo.objs[i].tex);
+		const leo_object *o = &g_scene.leo.objs[i];
+		mesh_cached(base, o->model);
+		r_tex ltx = tex_cached(base, o->tex);
+		if (o->wrap && ltx >= 0)
+			r_texture_repeat(ltx);
+		/* static opaque .leo Models (skipping spline movers, redundant platte floor
+		 * slabs, and cutout alpha props like butterflies/fish) become camera OBB
+		 * occluders (RE FUN_00423240 / FUN_00422b90). */
+		bool is_alpha = strcasecmp(o->src, "srcalpha") == 0
+		             || strcasecmp(o->src, "invsrcalpha") == 0;
+		if (o->spline_n == 0 && !is_alpha && !strstr(o->model, "platte.mdl")
+		    && g_scene.leo_obb_n < LEO_MAX_OBJECTS) {
+			r_vec3 bmn, bmx;
+			if (mesh_bbox(o->model, &bmn, &bmx)) {
+				g_scene.leo_obbs[g_scene.leo_obb_n++] = (struct cam_obb){
+					.pos     = { o->pos[1] + 0.5f, o->pos[0] + 0.5f, o->pos[2] },
+					.bmin    = bmn,
+					.bmax    = bmx,
+					.yaw_rad = o->rot[2],
+				};
+			}
+		}
 		/* animated prop: upload all mesh frames + pick the loop clip from its .ani */
 		g_scene.leo_amesh[i] = -1;
 		if (g_scene.leo.objs[i].ani[0]) {
@@ -858,8 +1003,11 @@ static void add_emitter(const char *base, const char *par_rel, const char *tex_r
 	em->sz0 = em->sz1 = 0.0f;   /* no size override (slots are reused across levels) */
 }
 
+/* convert a .thm Position (Y-up) into world Z-up (x, -z, y) */
+static r_vec3 thm_pos_world(const float p[3]) { return (r_vec3){ p[0], -p[2], p[1] }; }
+
 /* Stair candles/torches: each Stair particle system at every stair tile, rotated
- * to the tile facing (the candle offset lives in the .par's own spawn range). */
+ * to the tile facing (applying both the .thm ParticleSystem Position and .par offset). */
 static void add_stair_emitters(const char *base, const thm_theme *th)
 {
 	const thm_object *stair = obj_for_slot(th, THM_SLOT_STAIR);
@@ -870,10 +1018,15 @@ static void add_stair_emitters(const char *base, const thm_theme *th)
 				if (tt < TT_STAIR_LO || tt > TT_STAIR_HI)
 					continue;
 				float yaw = (float)(tt - TT_STAIR_LO) * 90.0f;
-				r_vec3 pos = { x + 0.5f, y + 0.5f, (float)lvl.tiles[x][y].z_pos };
-				for (int q = 0; q < stair->num_particles; q++)
+				float rad = yaw * 0.01745329252f, cs = cosf(rad), sn = sinf(rad);
+				for (int q = 0; q < stair->num_particles; q++) {
+					r_vec3 lp = thm_pos_world(stair->particles[q].pos);
+					r_vec3 pos = { x + 0.5f + lp.x * cs - lp.y * sn,
+					               y + 0.5f + lp.x * sn + lp.y * cs,
+					               (float)lvl.tiles[x][y].z_pos + lp.z };
 					add_emitter(base, stair->particles[q].par, stair->particles[q].tex,
 					            R_BLEND_ADD, FXA_STATIC, 0, x, y, pos, yaw);
+				}
 			}
 }
 
@@ -887,10 +1040,13 @@ static void add_exit_emitters(const char *base, const thm_theme *th)
 			for (int y = 0; y < lvl.dim_y; y++) {
 				if (lvl.tiles[x][y].type != TT_EXIT)
 					continue;
-				r_vec3 pos = { x + 0.5f, y + 0.5f, (float)lvl.tiles[x][y].z_pos + 0.06f };
-				for (int q = 0; q < exit->num_particles; q++)
+				for (int q = 0; q < exit->num_particles; q++) {
+					r_vec3 lp = thm_pos_world(exit->particles[q].pos);
+					r_vec3 pos = { x + 0.5f + lp.x, y + 0.5f + lp.y,
+					               (float)lvl.tiles[x][y].z_pos + 0.06f + lp.z };
 					add_emitter(base, exit->particles[q].par, exit->particles[q].tex,
 					            R_BLEND_ADD, FXA_EXIT, 0, x, y, pos, 0.0f);
+				}
 			}
 }
 
@@ -903,10 +1059,13 @@ static void add_teleporter_emitters(const char *base, const thm_theme *th)
 			for (int y = 0; y < lvl.dim_y; y++) {
 				if (lvl.tiles[x][y].type != TT_TELEPORT)
 					continue;
-				r_vec3 pos = { x + 0.5f, y + 0.5f, (float)lvl.tiles[x][y].z_pos + 0.06f };
-				for (int q = 0; q < tele->num_particles; q++)
+				for (int q = 0; q < tele->num_particles; q++) {
+					r_vec3 lp = thm_pos_world(tele->particles[q].pos);
+					r_vec3 pos = { x + 0.5f + lp.x, y + 0.5f + lp.y,
+					               (float)lvl.tiles[x][y].z_pos + 0.06f + lp.z };
 					add_emitter(base, tele->particles[q].par, tele->particles[q].tex,
 					            R_BLEND_ADD, FXA_STATIC, 0, x, y, pos, 0.0f);
+				}
 			}
 }
 
@@ -916,9 +1075,11 @@ static void add_john_emitters(const char *base, const thm_theme *th)
 {
 	const thm_object *john = obj_for_slot(th, THM_SLOT_JOHN);
 	if (john)
-		for (int q = 0; q < john->num_particles; q++)
+		for (int q = 0; q < john->num_particles; q++) {
+			r_vec3 lp = thm_pos_world(john->particles[q].pos);
 			add_emitter(base, john->particles[q].par, john->particles[q].tex,
-			            R_BLEND_ALPHA, FXA_PLAYER, 0, -1, -1, (r_vec3){ 0, 0, 0 }, 0.0f);
+			            R_BLEND_ALPHA, FXA_PLAYER, 0, -1, -1, lp, 0.0f);
+		}
 }
 
 /* Thrower engine exhaust (triebwerk): under each thrower enemy (mesh float offset). */
@@ -929,10 +1090,12 @@ static void add_thrower_emitters(const char *base, const thm_theme *th)
 		for (int i = 0; i < sim.num_enemies; i++) {
 			if (!sim.enemies[i].is_thrower)
 				continue;
-			for (int q = 0; q < thr->num_particles; q++)
+			for (int q = 0; q < thr->num_particles; q++) {
+				r_vec3 lp = thm_pos_world(thr->particles[q].pos);
+				lp.z += g_scene.thrower_off_z;
 				add_emitter(base, thr->particles[q].par, thr->particles[q].tex,
-				            R_BLEND_ADD, FXA_ENEMY, i, -1, -1,
-				            (r_vec3){ 0, 0, g_scene.thrower_off_z }, 0.0f);
+				            R_BLEND_ADD, FXA_ENEMY, i, -1, -1, lp, 0.0f);
+			}
 		}
 }
 
@@ -1002,6 +1165,7 @@ static void load_john(const char *base, thm_theme *th)
 	 * (k+kopf on grey.tga, fluegel on fluegel64.tga — all additive). fluegel is
 	 * dead-only so it appears only when the death sequence renders john_dead. */
 	g_scene.john_n = 0;
+	g_scene.john_noshadow = true;
 	g_scene.john_dead_n = 0;
 	g_scene.john_glide_n = 0;
 	g_scene.john_frames = 1;
@@ -1037,7 +1201,11 @@ static void load_john(const char *base, thm_theme *th)
 			mdl_free(&mdl);
 			/* alive body mesh (drives frame count, bbox, .ani) */
 			if (tm->num_tex == 0 || alive_ti >= 0) {
-				draw_mesh dm = { .mesh = mh, .tex = -1, .env_tex = -1, .bmin = bmn, .bmax = bmx };
+				if (alive_ti < 0 || !tm->tex[alive_ti].noshadow)
+					g_scene.john_noshadow = false;
+				draw_mesh dm = { .mesh = mh, .tex = -1, .env_tex = -1,
+				                 .prelit = tm->lit, .specular = tm->specular,
+				                 .bmin = bmn, .bmax = bmx };
 				if (alive_ti >= 0 && tm->tex[alive_ti].tga[0]
 				    && asset_resolve(base, tm->tex[alive_ti].tga, p, sizeof p) && tga_load(p, &im)) {
 					dm.tex = r_load_texture_rgba(im.rgba, im.width, im.height);
@@ -1075,6 +1243,7 @@ static void load_john(const char *base, thm_theme *th)
 			    && g_scene.john_glide_n < (int)(sizeof g_scene.john_glide
 			                                    / sizeof g_scene.john_glide[0])) {
 				draw_mesh dg = { .mesh = mh, .tex = -1, .env_tex = -1,
+				                 .prelit = tm->lit, .specular = tm->specular,
 				                 .bmin = bmn, .bmax = bmx };
 				if (tm->tex[glide_ti].tga[0]
 				    && asset_resolve(base, tm->tex[glide_ti].tga, p, sizeof p)

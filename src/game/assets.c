@@ -268,13 +268,34 @@ r_color dominant_color(const tga_image *im, r_color fallback)
 	return (r_color){ (uint8_t)(ar * k), (uint8_t)(ag * k), (uint8_t)(ab * k), 255 };
 }
 
+/* resolve a theme Sound wav path under `base`, skipping "NONE" and falling back
+ * to stripping a duplicate ".wav.wav" suffix (upstream Space.thm BombExplosion.wav.wav). */
+static bool resolve_theme_wav(const char *base, const char *wav, char *out, size_t n)
+{
+	if (!wav || !wav[0] || strcasecmp(wav, "NONE") == 0)
+		return false;
+	if (asset_resolve(base, wav, out, n))
+		return true;
+	size_t len = strlen(wav);
+	if (len > 8 && strcasecmp(wav + len - 8, ".wav.wav") == 0) {
+		char fixed[256];
+		if (len - 4 < sizeof fixed) {
+			memcpy(fixed, wav, len - 4);
+			fixed[len - 4] = '\0';
+			if (asset_resolve(base, fixed, out, n))
+				return true;
+		}
+	}
+	return false;
+}
+
 /* load the .wav mapped to a thm "Sound<event>" entry (case-insensitive), or -1. */
 r_sound load_theme_sound(const char *base, const thm_theme *th, const char *event)
 {
 	for (int i = 0; i < th->num_sounds; i++)
 		if (strcasecmp(th->sounds[i].event, event) == 0 && th->sounds[i].wav[0]) {
 			char pth[1024];
-			if (asset_resolve(base, th->sounds[i].wav, pth, sizeof pth))
+			if (resolve_theme_wav(base, th->sounds[i].wav, pth, sizeof pth))
 				return r_load_sound(pth);
 			return -1;
 		}
@@ -288,7 +309,7 @@ r_music load_theme_music(const char *base, const thm_theme *th, const char *even
 	for (int i = 0; i < th->num_sounds; i++)
 		if (strcasecmp(th->sounds[i].event, event) == 0 && th->sounds[i].wav[0]) {
 			char pth[1024];
-			if (asset_resolve(base, th->sounds[i].wav, pth, sizeof pth))
+			if (resolve_theme_wav(base, th->sounds[i].wav, pth, sizeof pth))
 				return r_load_music(pth);
 			return -1;
 		}

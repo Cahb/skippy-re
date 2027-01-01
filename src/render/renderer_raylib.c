@@ -5,6 +5,7 @@
 #include <raylib.h>
 #include <raymath.h>
 #include <rlgl.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -26,11 +27,43 @@ static void tex_quad(unsigned tid, Color col, float umin, float vmin, float umax
                      float ax, float ay, float az, float bx, float by, float bz,
                      float cx, float cy, float cz, float dx, float dy, float dz);
 
-/* alpha-test (cutout) shader: discards transparent fragments in the OPAQUE world pass, so
- * a texture the .thm marks "Alpha" (elevator, side vines, ...) cuts out instead of showing
- * its transparent parts as black — without needing a sorted transparent pass. */
-static Shader g_alpha_shader;
-static bool   g_alpha_ok;
+/* Unified 3D world shader: alpha-test cutout, distance fog (exp/exp2/linear, with
+ * additive-fade handling so glow FX fade to black instead of fog boxes), and post-texture
+ * additive specular highlight (matching D3D3 D3DRENDERSTATE_SPECULARENABLE). */
+static Shader g_world_shader;
+static bool   g_world_ok;
+static int    g_loc_alpha_test = -1;
+static int    g_loc_specular   = -1;
+static int    g_loc_fog_mode   = -1;
+static int    g_loc_fog_add    = -1;
+static int    g_loc_fog_color  = -1;
+static int    g_loc_fog_start  = -1;
+static int    g_loc_fog_end    = -1;
+static int    g_loc_fog_dens   = -1;
+static int    g_loc_cam_pos    = -1;
+
+static int    g_alpha_test = 0;
+static bool   g_lit        = false;
+static bool   g_specular   = false;
+static int    g_fog_mode   = R_FOG_NONE;
+static int    g_fog_add    = 0;
+
+static void set_shader_int(int loc, int val) {
+    if (g_world_ok && loc >= 0)
+        SetShaderValue(g_world_shader, loc, &val, SHADER_UNIFORM_INT);
+}
+
+static void set_shader_float(int loc, float val) {
+    if (g_world_ok && loc >= 0)
+        SetShaderValue(g_world_shader, loc, &val, SHADER_UNIFORM_FLOAT);
+}
+
+static void set_shader_vec3(int loc, float x, float y, float z) {
+    if (g_world_ok && loc >= 0) {
+        float v[3] = { x, y, z };
+        SetShaderValue(g_world_shader, loc, v, SHADER_UNIFORM_VEC3);
+    }
+}
 
 bool r_init(int width, int height, const char *title) {
     SetTraceLogLevel(LOG_WARNING);
@@ -40,23 +73,106 @@ bool r_init(int width, int height, const char *title) {
     SetExitKey(0);        /* ESC belongs to the menus; quit via the menu / window X */
     SetTargetFPS(60);
     rlDisableBackfaceCulling();   /* M1 blockout: draw both sides; revisit at M5 */
+    const char *vs =
+        "#version 330\n"
+        "in vec3 vertexPosition;\n"
+        "in vec2 vertexTexCoord;\n"
+        "in vec4 vertexColor;\n"
+        "uniform mat4 mvp;\n"
+        "out vec2 fragTexCoord;\n"
+        "out vec4 fragColor;\n"
+        "out vec3 fragPos;\n"
+        "void main() {\n"
+        "  fragTexCoord = vertexTexCoord;\n"
+        "  fragColor = vertexColor;\n"
+        "  fragPos = vertexPosition;\n"
+        "  gl_Position = mvp * vec4(vertexPosition, 1.0);\n"
+        "}\n";
     const char *fs =
         "#version 330\n"
-        "in vec2 fragTexCoord; in vec4 fragColor;\n"
-        "uniform sampler2D texture0; uniform vec4 colDiffuse;\n"
+        "in vec2 fragTexCoord;\n"
+        "in vec4 fragColor;\n"
+        "in vec3 fragPos;\n"
+        "uniform sampler2D texture0;\n"
+        "uniform vec4 colDiffuse;\n"
+        "uniform int   uAlphaTest;\n"
+        "uniform int   uSpecular;\n"
+        "uniform int   uFogMode;\n"
+        "uniform int   uFogAdd;\n"
+        "uniform vec3  uFogColor;\n"
+        "uniform float uFogStart;\n"
+        "uniform float uFogEnd;\n"
+        "uniform float uFogDensity;\n"
+        "uniform vec3  uCamPos;\n"
         "out vec4 finalColor;\n"
-        "void main(){ vec4 c = texture(texture0, fragTexCoord)*colDiffuse*fragColor;\n"
-        "  if (c.a < 0.5) discard; finalColor = c; }\n";
-    g_alpha_shader = LoadShaderFromMemory(0, fs);
-    g_alpha_ok = (g_alpha_shader.id != 0);
+        "void main() {\n"
+        "  vec4 texel = texture(texture0, fragTexCoord);\n"
+        "  float alpha = (uSpecular != 0) ? (texel.a * colDiffuse.a)\n"
+        "                                 : (texel.a * colDiffuse.a * fragColor.a);\n"
+        "  if (uAlphaTest != 0 && alpha < 0.5) discard;\n"
+        "  vec3 rgb = texel.rgb * colDiffuse.rgb * fragColor.rgb;\n"
+        "  if (uSpecular != 0) rgb = min(rgb + vec3(fragColor.a), vec3(1.0));\n"
+        "  if (uFogMode != 0) {\n"
+        "    float d = length(fragPos - uCamPos);\n"
+        "    float f = 1.0;\n"
+        "    if (uFogMode == 1) {\n"
+        "      f = exp(-(uFogDensity * d));\n"
+        "    } else if (uFogMode == 2) {\n"
+        "      float e = uFogDensity * d;\n"
+        "      f = exp(-(e * e));\n"
+        "    } else if (uFogMode == 3) {\n"
+        "      f = (uFogEnd - d) / max(uFogEnd - uFogStart, 0.0001);\n"
+        "    }\n"
+        "    f = clamp(f, 0.0, 1.0);\n"
+        "    rgb = (uFogAdd != 0) ? (rgb * f) : mix(uFogColor, rgb, f);\n"
+        "  }\n"
+        "  finalColor = vec4(rgb, alpha);\n"
+        "}\n";
+    g_world_shader = LoadShaderFromMemory(vs, fs);
+    g_world_ok = (g_world_shader.id != 0);
+    if (g_world_ok) {
+        g_loc_alpha_test = GetShaderLocation(g_world_shader, "uAlphaTest");
+        g_loc_specular   = GetShaderLocation(g_world_shader, "uSpecular");
+        g_loc_fog_mode   = GetShaderLocation(g_world_shader, "uFogMode");
+        g_loc_fog_add    = GetShaderLocation(g_world_shader, "uFogAdd");
+        g_loc_fog_color  = GetShaderLocation(g_world_shader, "uFogColor");
+        g_loc_fog_start  = GetShaderLocation(g_world_shader, "uFogStart");
+        g_loc_fog_end    = GetShaderLocation(g_world_shader, "uFogEnd");
+        g_loc_fog_dens   = GetShaderLocation(g_world_shader, "uFogDensity");
+        g_loc_cam_pos    = GetShaderLocation(g_world_shader, "uCamPos");
+    }
     return true;
 }
 
-/* enable/disable the cutout shader around alpha-marked draws in the opaque pass. */
+/* enable/disable the cutout test around alpha-marked draws in the opaque pass. */
 void r_alpha_test(int on) {
-    if (!g_alpha_ok) return;
-    if (on) BeginShaderMode(g_alpha_shader);
-    else    EndShaderMode();
+    int want = on ? 1 : 0;
+    if (want == g_alpha_test) return;
+    rlDrawRenderBatchActive();
+    g_alpha_test = want;
+    set_shader_int(g_loc_alpha_test, g_alpha_test);
+}
+
+void r_set_fog(int mode, r_color col, float start, float end, float density) {
+    if (mode < R_FOG_NONE || mode > R_FOG_LINEAR)
+        mode = R_FOG_NONE;
+    rlDrawRenderBatchActive();
+    g_fog_mode = mode;
+    set_shader_int(g_loc_fog_mode, g_fog_mode);
+    set_shader_vec3(g_loc_fog_color, col.r / 255.0f, col.g / 255.0f, col.b / 255.0f);
+    set_shader_float(g_loc_fog_start, start);
+    set_shader_float(g_loc_fog_end, end);
+    set_shader_float(g_loc_fog_dens, density);
+}
+
+void r_set_material(bool lit, bool specular) {
+    bool want_spec = specular && g_world_ok;
+    g_lit = lit;
+    if (want_spec != g_specular) {
+        rlDrawRenderBatchActive();
+        g_specular = want_spec;
+        set_shader_int(g_loc_specular, g_specular ? 1 : 0);
+    }
 }
 
 void r_reset(void) {
@@ -150,7 +266,7 @@ bool r_sound_playing(r_sound s) {
  * audible on a short clip (the ~1.5s fountain "cuts off + restarts"). Instead we hold
  * the whole clip as PCM and refill the stream by wrapping the read cursor modulo the
  * clip length: samples flow contiguously across the loop point, so it's truly gapless. */
-#define MAX_MUSIC   24   /* .leo ambience + the six state-loop streams */
+#define MAX_MUSIC   32   /* .leo ambience + state-loop streams + pooled mover hums */
 #define AMB_CHUNK   1024            /* frames fed per sub-buffer (matches stream buffer) */
 typedef struct {
     AudioStream stream;
@@ -254,6 +370,10 @@ void r_track_update(void) {
 void r_shutdown(void) {
     r_audio_shutdown();
     r_reset();
+    if (g_world_ok && IsWindowReady()) {
+        UnloadShader(g_world_shader);
+        g_world_ok = false;
+    }
     if (IsWindowReady()) CloseWindow();
 }
 
@@ -350,6 +470,19 @@ void r_set_camera(r_camera cam) {
      * ship a zeroed alpha channel — the engine only blends textures the .thm
      * marks Alpha/SrcBlend). EndMode3D flushes this batch with blend still off. */
     rlDisableColorBlend();
+    g_alpha_test = 0;
+    g_lit = false;
+    g_specular = false;
+    g_fog_mode = R_FOG_NONE;
+    g_fog_add = 0;
+    if (g_world_ok) {
+        BeginShaderMode(g_world_shader);
+        set_shader_vec3(g_loc_cam_pos, g_cam.position.x, g_cam.position.y, g_cam.position.z);
+        set_shader_int(g_loc_alpha_test, 0);
+        set_shader_int(g_loc_specular, 0);
+        set_shader_int(g_loc_fog_mode, R_FOG_NONE);
+        set_shader_int(g_loc_fog_add, 0);
+    }
 }
 
 void r_draw_skybox(const r_tex faces[6]) {
@@ -381,6 +514,67 @@ void r_draw_skybox(const r_tex faces[6]) {
 	rlEnableDepthMask();
 }
 
+/* Direct3D3 per-vertex Gouraud diffuse + Blinn-Phong specular (RE FUN_00426000):
+ *  - D3DLIGHTSTATE_AMBIENT = 0x404040 (0.251)
+ *  - D3DLIGHT2 directional: color=(0.8,0.8,0.8), dir=(1,-1.1,1.2) Y-up -> world Z-up (1,-1.2,-1.1)
+ *  - D3DMATERIAL: diffuse=(0.9,1.0,0.9), ambient=(1,1,1), specular=(1,1,1), power=20.0
+ * Computed per-vertex because rlgl's immediate-mode batch has no vertexNormal VBO;
+ * diffuse goes in RGB and specular highlight rides in vertexColor.a when uSpecular==1. */
+static void shade_vertex(float wx, float wy, float wz,
+                         float wnx, float wny, float wnz,
+                         unsigned char *or_, unsigned char *og,
+                         unsigned char *ob, unsigned char *oa) {
+    float nl2 = wnx * wnx + wny * wny + wnz * wnz;
+    if (nl2 < 1e-6f) {
+        *or_ = 255; *og = 255; *ob = 255;
+        *oa = g_specular ? 0 : 255;
+        return;
+    }
+    float inv = 1.0f / sqrtf(nl2);
+    wnx *= inv; wny *= inv; wnz *= inv;
+    /* unit vector toward the directional light in Z-up world space */
+    const float lx = -0.5234239f, ly = 0.6281087f, lz = 0.5757663f;
+    float ndotl = wnx * lx + wny * ly + wnz * lz;
+    if (ndotl < 0.0f) ndotl = 0.0f;
+    if (g_lit) {
+        float cr = 0.251f + 0.72f * ndotl;
+        float cg = 0.251f + 0.80f * ndotl;
+        float cb = 0.251f + 0.72f * ndotl;
+        if (cr > 1.0f) cr = 1.0f;
+        if (cg > 1.0f) cg = 1.0f;
+        if (cb > 1.0f) cb = 1.0f;
+        *or_ = (unsigned char)(cr * 255.0f);
+        *og  = (unsigned char)(cg * 255.0f);
+        *ob  = (unsigned char)(cb * 255.0f);
+    } else {
+        *or_ = 255; *og = 255; *ob = 255;
+    }
+    if (g_specular) {
+        float sp = 0.0f;
+        if (ndotl > 0.0f) {
+            float vx = g_cam.position.x - wx;
+            float vy = g_cam.position.y - wy;
+            float vz = g_cam.position.z - wz;
+            float vl = sqrtf(vx * vx + vy * vy + vz * vz);
+            if (vl > 1e-5f) {
+                vx /= vl; vy /= vl; vz /= vl;
+                float hx = lx + vx, hy = ly + vy, hz = lz + vz;
+                float hl = sqrtf(hx * hx + hy * hy + hz * hz);
+                if (hl > 1e-5f) {
+                    float ndoth = (wnx * hx + wny * hy + wnz * hz) / hl;
+                    if (ndoth > 0.0f) {
+                        sp = powf(ndoth, 20.0f) * 0.8f;
+                        if (sp > 1.0f) sp = 1.0f;
+                    }
+                }
+            }
+        }
+        *oa = (unsigned char)(sp * 255.0f);
+    } else {
+        *oa = 255;
+    }
+}
+
 static void draw_frame(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg, int frame) {
     if (m < 0 || m >= g_mesh_count) return;
     const cpu_mesh *cm = &g_meshes[m];
@@ -388,6 +582,12 @@ static void draw_frame(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_
     if (frame >= cm->nframes) frame = cm->nframes - 1;
     const mdl_vertex *fv = cm->v + (size_t)frame * cm->nverts;
     unsigned tid = (tex >= 0 && tex < g_tex_count) ? g_tex[tex].id : 0;
+    bool shade = g_lit || g_specular;
+    float cyw = 1.0f, syw = 0.0f;
+    if (shade) {
+        float rad = yaw_deg * (PI / 180.0f);
+        cyw = cosf(rad); syw = sinf(rad);
+    }
 
     rlPushMatrix();
     rlTranslatef(pos.x, pos.y, pos.z);
@@ -395,9 +595,21 @@ static void draw_frame(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_
     rlScalef(scale.x, scale.y, scale.z);
     rlSetTexture(tid);
     rlBegin(RL_TRIANGLES);                    /* TRIANGLELIST: every 3 verts = 1 tri */
-    rlColor4ub(255, 255, 255, 255);
+    if (!shade)
+        rlColor4ub(255, 255, 255, 255);
     for (int i = 0; i < cm->nverts; i++) {
         const mdl_vertex *v = &fv[i];
+        if (shade) {
+            float sx = v->x * scale.x, sy = v->y * scale.y, sz = v->z * scale.z;
+            float wx = pos.x + sx * cyw - sy * syw;
+            float wy = pos.y + sx * syw + sy * cyw;
+            float wz = pos.z + sz;
+            float wnx = v->nx * cyw - v->ny * syw;
+            float wny = v->nx * syw + v->ny * cyw;
+            unsigned char cr, cg, cb, ca;
+            shade_vertex(wx, wy, wz, wnx, wny, v->nz, &cr, &cg, &cb, &ca);
+            rlColor4ub(cr, cg, cb, ca);
+        }
         rlNormal3f(v->nx, v->ny, v->nz);
         rlTexCoord2f(v->u0, v->v0);           /* UV set 0 */
         rlVertex3f(v->x, v->y, v->z);
@@ -409,6 +621,65 @@ static void draw_frame(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_
 
 void r_draw_mesh(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg) {
     draw_frame(m, tex, pos, scale, yaw_deg, 0);
+}
+
+void r_draw_mesh_rot(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, r_vec3 rot_deg, int frame) {
+    if (m < 0 || m >= g_mesh_count) return;
+    if (fabsf(rot_deg.x) < 1e-4f && fabsf(rot_deg.y) < 1e-4f) {
+        draw_frame(m, tex, pos, scale, rot_deg.z, frame);
+        return;
+    }
+    const cpu_mesh *cm = &g_meshes[m];
+    if (frame < 0) frame = 0;
+    if (frame >= cm->nframes) frame = cm->nframes - 1;
+    const mdl_vertex *fv = cm->v + (size_t)frame * cm->nverts;
+    unsigned tid = (tex >= 0 && tex < g_tex_count) ? g_tex[tex].id : 0;
+    bool shade = g_lit || g_specular;
+    float cx = 1.0f, sx = 0.0f, cy = 1.0f, sy = 0.0f, cz = 1.0f, sz = 0.0f;
+    if (shade) {
+        float rx = rot_deg.x * (PI / 180.0f);
+        float ry = rot_deg.y * (PI / 180.0f);
+        float rz = rot_deg.z * (PI / 180.0f);
+        cx = cosf(rx); sx = sinf(rx);
+        cy = cosf(ry); sy = sinf(ry);
+        cz = cosf(rz); sz = sinf(rz);
+    }
+
+    rlPushMatrix();
+    rlTranslatef(pos.x, pos.y, pos.z);
+    rlRotatef(rot_deg.z, 0, 0, 1);
+    rlRotatef(rot_deg.y, 0, 1, 0);
+    rlRotatef(rot_deg.x, 1, 0, 0);
+    rlScalef(scale.x, scale.y, scale.z);
+    rlSetTexture(tid);
+    rlBegin(RL_TRIANGLES);
+    if (!shade)
+        rlColor4ub(255, 255, 255, 255);
+    for (int i = 0; i < cm->nverts; i++) {
+        const mdl_vertex *v = &fv[i];
+        if (shade) {
+            /* apply Rz * Ry * Rx to scaled vertex and normal */
+            float vx = v->x * scale.x, vy = v->y * scale.y, vz = v->z * scale.z;
+            float y1 = vy * cx - vz * sx, z1 = vy * sx + vz * cx;
+            float x2 = vx * cy + z1 * sy, z2 = -vx * sy + z1 * cy;
+            float wx = pos.x + x2 * cz - y1 * sz;
+            float wy = pos.y + x2 * sz + y1 * cz;
+            float wz = pos.z + z2;
+            float ny1 = v->ny * cx - v->nz * sx, nz1 = v->ny * sx + v->nz * cx;
+            float nx2 = v->nx * cy + nz1 * sy,   nz2 = -v->nx * sy + nz1 * cy;
+            float wnx = nx2 * cz - ny1 * sz;
+            float wny = nx2 * sz + ny1 * cz;
+            unsigned char cr, cg, cb, calpha;
+            shade_vertex(wx, wy, wz, wnx, wny, nz2, &cr, &cg, &cb, &calpha);
+            rlColor4ub(cr, cg, cb, calpha);
+        }
+        rlNormal3f(v->nx, v->ny, v->nz);
+        rlTexCoord2f(v->u0, v->v0);
+        rlVertex3f(v->x, v->y, v->z);
+    }
+    rlEnd();
+    rlSetTexture(0);
+    rlPopMatrix();
 }
 
 /* Sphere-mapped reflection pass (theme Environment): re-draw the mesh with UVs derived
@@ -463,8 +734,8 @@ void r_draw_mesh_env(r_mesh m, r_tex envtex, r_vec3 pos, r_vec3 scale, float yaw
  * blast). Each tri flies outward from the model centre with an upward kick + fall
  * + spin, and shrinks toward its centroid as t: 0->1, so it vanishes cleanly with
  * no alpha (drawn in the opaque pass). */
-void r_draw_mesh_shatter(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg,
-                         int frame, float t) {
+void r_draw_mesh_shatter_ex(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg,
+                            int frame, float t, float spread, r_vec3 center, bool use_center) {
     if (m < 0 || m >= g_mesh_count) return;
     const cpu_mesh *cm = &g_meshes[m];
     if (frame < 0) frame = 0;
@@ -472,22 +743,34 @@ void r_draw_mesh_shatter(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float ya
     const mdl_vertex *fv = cm->v + (size_t)frame * cm->nverts;
     unsigned tid = (tex >= 0 && tex < g_tex_count) ? g_tex[tex].id : 0;
 
-    Vector3 mn = { 1e9f, 1e9f, 1e9f }, mx = { -1e9f, -1e9f, -1e9f };
-    for (int i = 0; i < cm->nverts; i++) {
-        const mdl_vertex *v = &fv[i];
-        mn.x = fminf(mn.x, v->x); mn.y = fminf(mn.y, v->y); mn.z = fminf(mn.z, v->z);
-        mx.x = fmaxf(mx.x, v->x); mx.y = fmaxf(mx.y, v->y); mx.z = fmaxf(mx.z, v->z);
+    Vector3 mc;
+    if (use_center) {
+        mc = (Vector3){ center.x, center.y, center.z };
+    } else {
+        Vector3 mn = { 1e9f, 1e9f, 1e9f }, mx = { -1e9f, -1e9f, -1e9f };
+        for (int i = 0; i < cm->nverts; i++) {
+            const mdl_vertex *v = &fv[i];
+            mn.x = fminf(mn.x, v->x); mn.y = fminf(mn.y, v->y); mn.z = fminf(mn.z, v->z);
+            mx.x = fmaxf(mx.x, v->x); mx.y = fmaxf(mx.y, v->y); mx.z = fmaxf(mx.z, v->z);
+        }
+        mc = (Vector3){ (mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f };
     }
-    Vector3 mc = { (mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f, (mn.z + mx.z) * 0.5f };
-
-    float spread = 1.5f, shrink = 1.0f - t;
+    if (spread <= 0.0f) spread = 1.5f;
+    float shrink = 1.0f - t;
+    bool shade = g_lit || g_specular;
+    float cyw = 1.0f, syw = 0.0f;
+    if (shade) {
+        float rad = yaw_deg * (PI / 180.0f);
+        cyw = cosf(rad); syw = sinf(rad);
+    }
     rlPushMatrix();
     rlTranslatef(pos.x, pos.y, pos.z);
     rlRotatef(yaw_deg, 0, 0, 1);
     rlScalef(scale.x, scale.y, scale.z);
     rlSetTexture(tid);
     rlBegin(RL_TRIANGLES);
-    rlColor4ub(255, 255, 255, 255);
+    if (!shade)
+        rlColor4ub(255, 255, 255, 255);
     int ntri = cm->nverts / 3;
     for (int tri = 0; tri < ntri; tri++) {
         const mdl_vertex *vs[3] = { &fv[tri * 3], &fv[tri * 3 + 1], &fv[tri * 3 + 2] };
@@ -506,14 +789,31 @@ void r_draw_mesh_shatter(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float ya
             const mdl_vertex *v = vs[j];
             float lx = (v->x - cen.x) * shrink, ly = (v->y - cen.y) * shrink, lz = (v->z - cen.z) * shrink;
             float rx = lx * ca - ly * sa, ry = lx * sa + ly * ca;    /* spin in local XY */
+            float px = cen.x + rx + dispx, py = cen.y + ry + dispy, pz = cen.z + lz + dispz;
+            if (shade) {
+                float sx = px * scale.x, sy = py * scale.y, sz = pz * scale.z;
+                float wx = pos.x + sx * cyw - sy * syw;
+                float wy = pos.y + sx * syw + sy * cyw;
+                float wz = pos.z + sz;
+                float wnx = v->nx * cyw - v->ny * syw;
+                float wny = v->nx * syw + v->ny * cyw;
+                unsigned char cr, cg, cb, calpha;
+                shade_vertex(wx, wy, wz, wnx, wny, v->nz, &cr, &cg, &cb, &calpha);
+                rlColor4ub(cr, cg, cb, calpha);
+            }
             rlNormal3f(v->nx, v->ny, v->nz);
             rlTexCoord2f(v->u0, v->v0);
-            rlVertex3f(cen.x + rx + dispx, cen.y + ry + dispy, cen.z + lz + dispz);
+            rlVertex3f(px, py, pz);
         }
     }
     rlEnd();
     rlSetTexture(0);
     rlPopMatrix();
+}
+
+void r_draw_mesh_shatter(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg,
+                         int frame, float t) {
+    r_draw_mesh_shatter_ex(m, tex, pos, scale, yaw_deg, frame, t, 1.5f, (r_vec3){ 0, 0, 0 }, false);
 }
 
 void r_draw_mesh_frame(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg, int frame) {
@@ -532,6 +832,12 @@ void r_draw_mesh_lerp(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_d
     const mdl_vertex *B = cm->v + (size_t)fb * cm->nverts;
     float s = 1.0f - t;
     unsigned tid = (tex >= 0 && tex < g_tex_count) ? g_tex[tex].id : 0;
+    bool shade = g_lit || g_specular;
+    float cyw = 1.0f, syw = 0.0f;
+    if (shade) {
+        float rad = yaw_deg * (PI / 180.0f);
+        cyw = cosf(rad); syw = sinf(rad);
+    }
 
     rlPushMatrix();
     rlTranslatef(pos.x, pos.y, pos.z);
@@ -539,12 +845,30 @@ void r_draw_mesh_lerp(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_d
     rlScalef(scale.x, scale.y, scale.z);
     rlSetTexture(tid);
     rlBegin(RL_TRIANGLES);
-    rlColor4ub(255, 255, 255, 255);
+    if (!shade)
+        rlColor4ub(255, 255, 255, 255);
     for (int i = 0; i < cm->nverts; i++) {
         const mdl_vertex *a = &A[i], *b = &B[i];
-        rlNormal3f(a->nx * s + b->nx * t, a->ny * s + b->ny * t, a->nz * s + b->nz * t);
+        float px = a->x * s + b->x * t;
+        float py = a->y * s + b->y * t;
+        float pz = a->z * s + b->z * t;
+        float nx = a->nx * s + b->nx * t;
+        float ny = a->ny * s + b->ny * t;
+        float nz = a->nz * s + b->nz * t;
+        if (shade) {
+            float sx = px * scale.x, sy = py * scale.y, sz = pz * scale.z;
+            float wx = pos.x + sx * cyw - sy * syw;
+            float wy = pos.y + sx * syw + sy * cyw;
+            float wz = pos.z + sz;
+            float wnx = nx * cyw - ny * syw;
+            float wny = nx * syw + ny * cyw;
+            unsigned char cr, cg, cb, ca;
+            shade_vertex(wx, wy, wz, wnx, wny, nz, &cr, &cg, &cb, &ca);
+            rlColor4ub(cr, cg, cb, ca);
+        }
+        rlNormal3f(nx, ny, nz);
         rlTexCoord2f(a->u0, a->v0);          /* UVs constant across frames */
-        rlVertex3f(a->x * s + b->x * t, a->y * s + b->y * t, a->z * s + b->z * t);
+        rlVertex3f(px, py, pz);
     }
     rlEnd();
     rlSetTexture(0);
@@ -729,6 +1053,59 @@ void r_draw_layer(r_tex tex, float cx, float cy, float z, float half,
     rlSetTexture(0);
 }
 
+/* theme "Flash" UV-converging quad (RE FUN_004095f0 case 1, 0x40a842..0x40a960).
+ * Texture wrap stays CLAMP so UVs pushed outside [0,1] by `s` pull the glow inward
+ * into a converging bar/star along the chosen axis/diagonal (dir_mode 1..4). */
+void r_draw_layer_flash(r_tex tex, float cx, float cy, float z, float half,
+                        float s, int dir_mode, r_color c)
+{
+    if (tex < 0 || tex >= g_tex_count) return;
+    /* CCW corners: [0]=(-h,-h) TL, [1]=(+h,-h) TR, [2]=(+h,+h) BR, [3]=(-h,+h) BL */
+    float u[4], v[4];
+    switch (dir_mode) {
+    case 1: /* horizontal squeeze */
+        u[0] = -s;       v[0] = 0.0f;
+        u[1] = 1.0f + s; v[1] = 0.0f;
+        u[2] = 1.0f + s; v[2] = 1.0f;
+        u[3] = -s;       v[3] = 1.0f;
+        break;
+    case 2: /* vertical squeeze */
+        u[0] = 0.0f;     v[0] = -s;
+        u[1] = 1.0f;     v[1] = -s;
+        u[2] = 1.0f;     v[2] = 1.0f + s;
+        u[3] = 0.0f;     v[3] = 1.0f + s;
+        break;
+    case 3: /* diagonal 1 */
+        u[0] = 0.0f;     v[0] = 0.0f;
+        u[1] = 1.0f + s; v[1] = -s;
+        u[2] = 1.0f;     v[2] = 1.0f;
+        u[3] = -s;       v[3] = 1.0f + s;
+        break;
+    case 4: /* diagonal 2 */
+        u[0] = -s;       v[0] = 1.0f + s;
+        u[1] = 1.0f;     v[1] = 1.0f;
+        u[2] = 1.0f + s; v[2] = -s;
+        u[3] = 0.0f;     v[3] = 0.0f;
+        break;
+    default:
+        u[0] = 0.0f; v[0] = 0.0f;
+        u[1] = 1.0f; v[1] = 0.0f;
+        u[2] = 1.0f; v[2] = 1.0f;
+        u[3] = 0.0f; v[3] = 1.0f;
+        break;
+    }
+    rlSetTexture(g_tex[tex].id);
+    rlBegin(RL_QUADS);
+    rlColor4ub(c.r, c.g, c.b, c.a);
+    rlNormal3f(0, 0, 1);
+    rlTexCoord2f(u[0], v[0]); rlVertex3f(cx - half, cy - half, z);
+    rlTexCoord2f(u[1], v[1]); rlVertex3f(cx + half, cy - half, z);
+    rlTexCoord2f(u[2], v[2]); rlVertex3f(cx + half, cy + half, z);
+    rlTexCoord2f(u[3], v[3]); rlVertex3f(cx - half, cy + half, z);
+    rlEnd();
+    rlSetTexture(0);
+}
+
 void r_draw_box(r_vec3 c, r_vec3 s, r_color f) {
     DrawCube((Vector3){c.x, c.y, c.z}, s.x, s.y, s.z, (Color){f.r, f.g, f.b, f.a});
 }
@@ -821,7 +1198,48 @@ void r_begin_transparent(void) {
 }
 
 void r_set_blend(int mode) {
-    rlSetBlendMode(mode == R_BLEND_ADD ? RL_BLEND_ADDITIVE : RL_BLEND_ALPHA);
+    int want_add = (mode == R_BLEND_ADD) ? 1 : 0;
+    rlSetBlendMode(want_add ? RL_BLEND_ADDITIVE : RL_BLEND_ALPHA);
+    if (want_add != g_fog_add) {
+        g_fog_add = want_add;
+        set_shader_int(g_loc_fog_add, g_fog_add);
+    }
+}
+
+static int gl_blend_factor(int bf) {
+    switch (bf) {
+    case R_BF_ZERO:         return 0x0000; /* GL_ZERO */
+    case R_BF_ONE:          return 0x0001; /* GL_ONE */
+    case R_BF_SRCCOLOR:     return 0x0300; /* GL_SRC_COLOR */
+    case R_BF_INVSRCCOLOR:  return 0x0301; /* GL_ONE_MINUS_SRC_COLOR */
+    case R_BF_SRCALPHA:     return 0x0302; /* GL_SRC_ALPHA */
+    case R_BF_INVSRCALPHA:  return 0x0303; /* GL_ONE_MINUS_SRC_ALPHA */
+    case R_BF_DESTALPHA:    return 0x0304; /* GL_DST_ALPHA */
+    case R_BF_INVDESTALPHA: return 0x0305; /* GL_ONE_MINUS_DST_ALPHA */
+    case R_BF_DESTCOLOR:    return 0x0306; /* GL_DST_COLOR */
+    case R_BF_INVDESTCOLOR: return 0x0307; /* GL_ONE_MINUS_DST_COLOR */
+    case R_BF_SRCALPHASAT:  return 0x0308; /* GL_SRC_ALPHA_SATURATE */
+    default:                return 0x0302; /* GL_SRC_ALPHA */
+    }
+}
+
+void r_set_blend_func(int src, int dst) {
+    if (src == R_BF_SRCALPHA && dst == R_BF_INVSRCALPHA) {
+        r_set_blend(R_BLEND_ALPHA);
+        return;
+    }
+    if (src == R_BF_ONE && dst == R_BF_ONE) {
+        r_set_blend(R_BLEND_ADD);
+        return;
+    }
+    rlDrawRenderBatchActive();
+    rlSetBlendFactors(gl_blend_factor(src), gl_blend_factor(dst), 0x8006 /* GL_FUNC_ADD */);
+    rlSetBlendMode(RL_BLEND_CUSTOM);
+    int want_add = (dst == R_BF_ONE) ? 1 : 0;
+    if (want_add != g_fog_add) {
+        g_fog_add = want_add;
+        set_shader_int(g_loc_fog_add, g_fog_add);
+    }
 }
 
 /* flush queued geometry NOW, under the current blend + depth-write state. Used to
@@ -837,6 +1255,14 @@ void r_depth_write(int on) {
 }
 
 void r_end_3d(void) {
+    rlDrawRenderBatchActive();
+    if (g_world_ok)
+        EndShaderMode();
+    g_alpha_test = 0;
+    g_lit = false;
+    g_specular = false;
+    g_fog_mode = R_FOG_NONE;
+    g_fog_add = 0;
     EndMode3D();           /* flushes the 3D batch */
     rlEnableColorBlend();  /* restore for 2D HUD text alpha */
 }
@@ -883,6 +1309,12 @@ void r_screen_size(int *w, int *h)
     if (h) *h = GetScreenHeight();
 }
 
+void r_set_fullscreen(bool on)
+{
+    if (IsWindowReady() && IsWindowFullscreen() != on)
+        ToggleFullscreen();
+}
+
 void r_end_frame(void) { EndDrawing(); }
 
 float r_frame_time(void) { return GetFrameTime(); }
@@ -905,6 +1337,12 @@ static int rl_key(int key)
 	case R_KEY_RIGHT: return KEY_RIGHT;
 	case R_KEY_ESC:   return KEY_ESCAPE;
 	case R_KEY_BACKSPACE: return KEY_BACKSPACE;
+	case R_KEY_TAB:   return KEY_TAB;
+	case R_KEY_DELETE: return KEY_DELETE;
+	case R_KEY_PGUP:  return KEY_PAGE_UP;
+	case R_KEY_PGDN:  return KEY_PAGE_DOWN;
+	case R_KEY_MINUS: return KEY_MINUS;
+	case R_KEY_EQUAL: return KEY_EQUAL;
 	default:          return key;   /* 'A'..'Z' match raylib letter codes */
 	}
 }
@@ -912,6 +1350,39 @@ static int rl_key(int key)
 bool r_any_key_pressed(void) { return GetKeyPressed() != 0 || IsMouseButtonPressed(MOUSE_BUTTON_LEFT); }
 bool r_key_pressed(int key) { return IsKeyPressed(rl_key(key)); }
 bool r_key_down(int key)    { return IsKeyDown(rl_key(key)); }
+
+int r_last_key_pressed(void)
+{
+	int k = GetKeyPressed();
+	if (k == 0)
+		return 0;
+	if ((k >= KEY_A && k <= KEY_Z) || (k >= KEY_ZERO && k <= KEY_NINE))
+		return k;
+	if (k >= KEY_F1 && k <= KEY_F12)
+		return R_KEY_F1 + (k - KEY_F1);
+	switch (k) {
+	case KEY_SPACE:         return R_KEY_SPACE;
+	case KEY_ENTER:         return R_KEY_ENTER;
+	case KEY_LEFT_SHIFT:
+	case KEY_RIGHT_SHIFT:   return R_KEY_SHIFT;
+	case KEY_LEFT_CONTROL:
+	case KEY_RIGHT_CONTROL: return R_KEY_CTRL;
+	case KEY_UP:            return R_KEY_UP;
+	case KEY_DOWN:          return R_KEY_DOWN;
+	case KEY_LEFT:          return R_KEY_LEFT;
+	case KEY_RIGHT:         return R_KEY_RIGHT;
+	case KEY_ESCAPE:        return R_KEY_ESC;
+	case KEY_BACKSPACE:     return R_KEY_BACKSPACE;
+	case KEY_TAB:           return R_KEY_TAB;
+	case KEY_DELETE:        return R_KEY_DELETE;
+	case KEY_PAGE_UP:       return R_KEY_PGUP;
+	case KEY_PAGE_DOWN:     return R_KEY_PGDN;
+	case KEY_MINUS:         return R_KEY_MINUS;
+	case KEY_EQUAL:         return R_KEY_EQUAL;
+	default:                return 0;
+	}
+}
+
 int  r_char_pressed(void)   { return GetCharPressed(); }
 void r_poll_input(void)     { PollInputEvents(); }
 float r_mouse_wheel(void)   { return GetMouseWheelMove(); }

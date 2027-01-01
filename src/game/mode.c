@@ -9,6 +9,55 @@
 #include <stdio.h>            /* snprintf */
 #include <string.h>            /* memset */
 
+void game_reset_script_sounds(struct game *g)
+{
+	g->intro_snd = -1;
+	g->script_snd_n = 0;
+}
+
+r_sound game_play_script_wave(struct game *g, const char *rel)
+{
+	if (!rel || !rel[0])
+		return -1;
+	if (g->intro_snd >= 0)
+		r_stop_sound(g->intro_snd);
+	for (int i = 0; i < g->script_snd_n; i++) {
+		if (strcmp(g->script_snd_path[i], rel) == 0) {
+			g->intro_snd = g->script_snd[i];
+			if (g->intro_snd >= 0)
+				r_play_sound(g->intro_snd);
+			return g->intro_snd;
+		}
+	}
+	char vp[1024];
+	r_sound s = asset_resolve(g->base, rel, vp, sizeof vp) ? r_load_sound(vp) : -1;
+	if (g->script_snd_n < JJS_MAX_WAVE) {
+		g->script_snd[g->script_snd_n] = s;
+		snprintf(g->script_snd_path[g->script_snd_n], JJS_WAVE_LEN, "%s", rel);
+		g->script_snd_n++;
+	}
+	g->intro_snd = s;
+	if (s >= 0)
+		r_play_sound(s);
+	return s;
+}
+
+/* load a live 3D menu/ending backdrop and its looping .jjs camera script. */
+static bool load_menu_backdrop(struct game *g, const char *scene_name, const char *script_rel)
+{
+	game_reset_script_sounds(g);
+	if (!load_scene_named(g->base, scene_name))
+		return false;
+	char sp[1024];
+	g->menu_vm_ok = false;
+	if (asset_resolve(g->base, script_rel, sp, sizeof sp))
+		g->menu_vm_ok = jjs_load(sp, &g->menu_vm);
+	float e[3] = { cam.pos.x, cam.pos.y, cam.pos.z };
+	float l[3] = { cam.target.x, cam.target.y, cam.target.z };
+	jjs_seed(&g->menu_vm, e, l);
+	return true;
+}
+
 bool game_init(struct game *g, const char *base, const gam_manifest *man,
                int cur, bool menu)
 {
@@ -26,18 +75,9 @@ bool game_init(struct game *g, const char *base, const gam_manifest *man,
 
 	/* the menu runs DemoLevelForest live under a looping .jjs camera; a debug start
 	 * level (argv[2]) skips it. If the demo can't load, fall back to a normal start. */
-	if (menu) {
-		if (load_scene_named(base, "DemoLevelForest")) {
-			char sp[1024];
-			if (asset_resolve(base, "InstructionScripts\\DemoLevelForest.jjs", sp, sizeof sp))
-				g->menu_vm_ok = jjs_load(sp, &g->menu_vm);
-			float e[3] = { cam.pos.x, cam.pos.y, cam.pos.z };
-			float l[3] = { cam.target.x, cam.target.y, cam.target.z };
-			jjs_seed(&g->menu_vm, e, l);
-		} else {
-			g->start_menu = false;
-		}
-	}
+	if (menu && !load_menu_backdrop(g, "DemoLevelForest",
+	                                "InstructionScripts\\DemoLevelForest.jjs"))
+		g->start_menu = false;
 	if (!g->start_menu && !load_scene(base, &g->man, cur))
 		return false;
 	/* background music: the title menu plays the "Main" CD track; a direct level
@@ -48,7 +88,7 @@ bool game_init(struct game *g, const char *base, const gam_manifest *man,
 	freecam_sync(&g->fc, cam);
 	if (getenv("FREECAM"))
 		g->fc.active = true;
-	g->boom = (struct cam_smooth){ .fx = sim.p.fwd_x, .fy = sim.p.fwd_y, .pitch = 0.686f };
+	cam_smooth_init(&g->boom, sim.p.fwd_x, sim.p.fwd_y);
 	g->anim = (struct player_anim){ .clip = ANI_IDLE2 };
 	g->pick = (struct picker){ .kind = PICK_NONE };
 
@@ -69,6 +109,11 @@ bool mode_scripted(const struct game *g)
 bool gameplay_input(const struct game *g)
 {
 	return g->mode == GM_PLAYING && !g->fc.active && !g->anim.inspect;
+}
+
+bool game_is_last_level(const struct game *g)
+{
+	return g->man.num_levels > 0 && g->cur >= g->man.num_levels - 1;
 }
 
 /* the single freeze authority: what sim timestep this frame gets.
@@ -110,6 +155,8 @@ void level_enter_reset(struct game *g)
 	g->lastsec_next = 10.0f;   /* covers levels that START under 10s on the clock */
 	g->boom.fx = sim.p.fwd_x;
 	g->boom.fy = sim.p.fwd_y;
+	g->boom.yaw_off = 0.0f;
+	g->boom.overview = false;
 	g->anim.clip = ANI_IDLE2;
 	g->anim.frame = 0.0f;
 	g->anim.idle_t = 0.0f;
@@ -118,6 +165,10 @@ void level_enter_reset(struct game *g)
 void game_enter_level(struct game *g, int idx, bool play_intro)
 {
 	g->cur = idx;
+	g->in_ending = false;
+	g->ending_entry = false;
+	g->gameover_entry = false;
+	game_reset_script_sounds(g);
 	load_scene(g->base, &g->man, idx);
 	audio_music_want(g->base, lvl.world);   /* world CD track (same world = no restart) */
 	level_enter_reset(g);
@@ -174,18 +225,35 @@ bool game_load_slot(struct game *g, int slot)
 
 void game_enter_menu(struct game *g)
 {
-	if (load_scene_named(g->base, "DemoLevelForest")) {
-		char sp[1024];
-		g->menu_vm_ok = false;
-		if (asset_resolve(g->base, "InstructionScripts\\DemoLevelForest.jjs", sp, sizeof sp))
-			g->menu_vm_ok = jjs_load(sp, &g->menu_vm);
-		float e[3] = { cam.pos.x, cam.pos.y, cam.pos.z };
-		float l[3] = { cam.target.x, cam.target.y, cam.target.z };
-		jjs_seed(&g->menu_vm, e, l);
+	if (load_menu_backdrop(g, "DemoLevelForest", "InstructionScripts\\DemoLevelForest.jjs"))
 		freecam_sync(&g->fc, cam);
-	}
 	audio_music_want(g->base, "Main");
+	g->in_ending = false;
+	g->ending_entry = false;
+	g->gameover_entry = false;
 	g->menu = (struct menu){ .scr = MS_MAIN };
+	g->mode = GM_MENU;
+	g->mode_t = 0.0f;
+	g->pick.kind = PICK_NONE;
+}
+
+void game_enter_ending(struct game *g)
+{
+	/* RE FUN_00414df0 (0x4161e0 / 0x416340): beating the final level loads
+	 * Final\<gamefile_name> ("Final\JJ") with the "Final" CD track and opens
+	 * the credits screen over the live celebration backdrop. Fall back to
+	 * DemoLevelForest if a trimmed install lacks Final\JJ. */
+	if (load_menu_backdrop(g, "Final\\JJ", "InstructionScripts\\Final\\JJ.jjs")
+	    || load_menu_backdrop(g, "DemoLevelForest", "InstructionScripts\\DemoLevelForest.jjs"))
+		freecam_sync(&g->fc, cam);
+	audio_music_want(g->base, "Final");
+	g->hp = HP_START;
+	g->score = 0;
+	g->cur = 0;
+	g->in_ending = true;
+	g->ending_entry = false;
+	g->gameover_entry = false;
+	g->menu = (struct menu){ .scr = MS_CREDITS };
 	g->mode = GM_MENU;
 	g->mode_t = 0.0f;
 	g->pick.kind = PICK_NONE;
@@ -194,6 +262,10 @@ void game_enter_menu(struct game *g)
 void game_jump_level(struct game *g, int idx)
 {
 	g->cur = idx;
+	g->in_ending = false;
+	g->ending_entry = false;
+	g->gameover_entry = false;
+	game_reset_script_sounds(g);
 	load_scene(g->base, &g->man, idx);
 	audio_music_want(g->base, lvl.world);
 	level_enter_reset(g);

@@ -55,7 +55,9 @@ struct game {
 	struct menu menu;           /* the theme-panel menu state (GM_MENU / GM_PAUSED) */
 	int   comp_sel;             /* complete screen: 0 = Next, 1 = Save */
 	bool  quit;                 /* menu Exit chosen: leave the main loop */
-	bool  gameover_entry;       /* name-entry/records flow active; restart when it closes */
+	bool  gameover_entry;       /* game-over records flow active; restart when it closes */
+	bool  ending_entry;         /* final-level records flow active; enter ending when it closes */
+	bool  in_ending;            /* GM_MENU is showing the Final\JJ victory celebration */
 	float level_time;           /* seconds into the current level */
 	float lastsec_next;         /* next LastSeconds tick fires when remaining < this
 	                             * (armed to 10, then floor(remaining) — RE game_tick) */
@@ -63,9 +65,12 @@ struct game {
 	bool  start_menu;           /* splash exits into the live menu (vs straight to loading) */
 
 	/* scripted cinematics */
-	jjs_vm menu_vm, intro_vm;
-	bool   menu_vm_ok;
-	r_sound intro_snd;     /* the intro's narration wav — cut short if ENTER skips */
+	jjs_vm  menu_vm, intro_vm;
+	bool    menu_vm_ok;
+	r_sound intro_snd;     /* currently playing script wave — cut short on skip/exit */
+	r_sound script_snd[JJS_MAX_WAVE];             /* cached wave handles (cleared on scene load) */
+	char    script_snd_path[JJS_MAX_WAVE][JJS_WAVE_LEN];
+	int     script_snd_n;
 
 	/* orthogonal modifiers */
 	freecam fc;
@@ -93,6 +98,7 @@ bool game_init(struct game *g, const char *base, const gam_manifest *man,
 /* ---- predicates (derived facts, computed from the mode) ---- */
 bool  mode_scripted(const struct game *g);          /* MENU || INTRO */
 bool  gameplay_input(const struct game *g);         /* tank controls live this frame */
+bool  game_is_last_level(const struct game *g);     /* cur is the manifest's final level */
 float game_gdt(const struct game *g, float dt, bool step);  /* the single freeze authority */
 
 /* ---- transitions ---- */
@@ -116,5 +122,14 @@ bool game_load_slot(struct game *g, int slot);
 
 /* return to the title menu (reload the demo backdrop + Main track). */
 void game_enter_menu(struct game *g);
+
+/* enter the post-victory ending celebration (RE FUN_00414df0: Final\JJ scene +
+ * Final CD track + credits screen, falling back to DemoLevelForest if absent). */
+void game_enter_ending(struct game *g);
+
+/* clear cached .jjs script sound handles (must be called whenever r_unload_sounds runs)
+ * and play a .jjs `playwave` clip with handle deduplication (safe for looping menu scripts). */
+void    game_reset_script_sounds(struct game *g);
+r_sound game_play_script_wave(struct game *g, const char *rel);
 
 #endif /* GAME_MODE_H */

@@ -91,9 +91,14 @@ void r_draw_skybox(const r_tex faces[6]);
 void r_draw_mesh(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg); /* yaw about world up (Z); frame 0 */
 /* draw a specific animation frame (clamped to the mesh's frame count) */
 void r_draw_mesh_frame(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg, int frame);
+/* draw a mesh with full Euler rotation (deg: rx, ry, rz applied Rz*Ry*Rx) for tilted .leo props */
+void r_draw_mesh_rot(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, r_vec3 rot_deg, int frame);
 /* explode a mesh into its own triangles (theme Explode FX); t: 0=whole -> 1=gone */
 void r_draw_mesh_shatter(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg,
                          int frame, float t);
+/* explode with explicit .thm Explode spread speed and optional model-space center */
+void r_draw_mesh_shatter_ex(r_mesh m, r_tex tex, r_vec3 pos, r_vec3 scale, float yaw_deg,
+                            int frame, float t, float spread, r_vec3 center, bool use_center);
 /* draw a mesh with sphere-mapped UVs from the view-space vertex normals (theme
  * Environment reflection): a metallic shine that tracks the camera + the model's spin.
  * Interpolates frames fa..fb by t (pass fa=fb=0,t=0 for a static mesh) so it rides an
@@ -112,6 +117,13 @@ void r_begin_transparent(void);
  * is on (i.e. after r_begin_transparent). Reset to R_BLEND_ALPHA before 2D/HUD. */
 enum { R_BLEND_ALPHA = 0, R_BLEND_ADD };
 void r_set_blend(int mode);
+/* arbitrary D3DBLEND-compatible SrcBlend/DestBlend factors (for .thm / .leo pairs) */
+enum {
+	R_BF_ZERO = 0, R_BF_ONE, R_BF_SRCCOLOR, R_BF_INVSRCCOLOR,
+	R_BF_SRCALPHA, R_BF_INVSRCALPHA, R_BF_DESTALPHA, R_BF_INVDESTALPHA,
+	R_BF_DESTCOLOR, R_BF_INVDESTCOLOR, R_BF_SRCALPHASAT
+};
+void r_set_blend_func(int src, int dst);
 /* toggle depth writes (test stays on). Disable for additive glow/particles so
  * their transparent quads don't box-clip each other via the depth buffer. */
 void r_depth_write(int on);
@@ -144,6 +156,10 @@ void r_draw_tile_wobble(r_tex tex, float cx, float cy, float z, float half,
 void r_draw_layer(r_tex tex, float cx, float cy, float z, float half,
                   float turn, float uoff, float voff,
                   float wob_t, float wob_au, float wob_av, r_color c, int swap);
+/* theme "Flash" UV-converging quad (RE FUN_004095f0 case 1, 0x40a842..0x40a960):
+ * s = fmod(time_ms * rate, 1) * scale; dir_mode 1=H, 2=V, 3=diag1, 4=diag2. */
+void r_draw_layer_flash(r_tex tex, float cx, float cy, float z, float half,
+                        float s, int dir_mode, r_color c);
 void r_draw_box(r_vec3 center, r_vec3 size, r_color fill);       /* debug tile geom */
 void r_draw_box_wires(r_vec3 center, r_vec3 size, r_color line);
 /* a floating platform tile: top face uses `top` texture, exposed side faces use
@@ -156,8 +172,16 @@ enum { R_SIDE_NY = 1, R_SIDE_PY = 2, R_SIDE_NX = 4, R_SIDE_PX = 8, R_SIDE_ALL = 
 void r_draw_tile(r_vec3 center, r_vec3 size, r_tex top, r_tex side, r_color tint, int side_mask,
                  float top_turn, int draw_bottom);
 /* wrap alpha-marked (theme "Alpha") draws in the opaque pass: on=1 discards transparent
- * fragments (cutout), on=0 restores the default shader. */
+ * fragments (cutout), on=0 restores normal fragments. */
 void r_alpha_test(int on);
+/* distance fog modes (matching Direct3D D3DRENDERSTATE_FOGTABLEMODE / THM_FOG_*). */
+enum { R_FOG_NONE = 0, R_FOG_EXP = 1, R_FOG_EXP2 = 2, R_FOG_LINEAR = 3 };
+/* configure distance fog for subsequent 3D draws (call after r_draw_skybox so the
+ * sky stays unfogged; mode == R_FOG_NONE disables fog). */
+void r_set_fog(int mode, r_color col, float start, float end, float density);
+/* toggle directional+ambient lighting and Blinn-Phong specular highlight for
+ * subsequent mesh draws (RE FUN_00426000 / FUN_00437b40 vs FUN_00437b80). */
+void r_set_material(bool lit, bool specular);
 /* exposed side faces only, full-texture V-mapping — a full-image side (vine curtain),
  * drawn under r_alpha_test after the opaque tops. */
 void r_draw_tile_sides(r_vec3 center, r_vec3 size, r_tex side, r_color tint, int side_mask);
@@ -172,6 +196,7 @@ void r_draw_rect(float x, float y, float w, float h, r_color c);      /* filled 
 void r_draw_circle(float cx, float cy, float rad, r_color c);         /* filled */
 void r_draw_line(float x1, float y1, float x2, float y2, float w, r_color c);
 void r_screen_size(int *w, int *h);      /* current framebuffer size */
+void r_set_fullscreen(bool on);          /* toggle fullscreen/windowed (no-op if already matching) */
 void r_draw_fullscreen(r_tex tex, r_color tint);  /* stretch a texture over the whole screen */
 
 void r_end_frame(void);                  /* r_present / swap */
@@ -186,17 +211,21 @@ void r_screenshot(const char *path);
 typedef enum {
 	R_KEY_W = 'W', R_KEY_A = 'A', R_KEY_S = 'S', R_KEY_D = 'D',
 	R_KEY_Q = 'Q', R_KEY_E = 'E', R_KEY_R = 'R', R_KEY_F = 'F', R_KEY_G = 'G',
+	R_KEY_B = 'B', R_KEY_Z = 'Z', R_KEY_X = 'X', R_KEY_C = 'C',
+	R_KEY_MINUS = '-', R_KEY_EQUAL = '=',
 	R_KEY_SPACE = ' ', R_KEY_ENTER = '\n',
 	R_KEY_F1 = 1001, R_KEY_F2, R_KEY_F3, R_KEY_F4, R_KEY_F5, R_KEY_F6,
 	R_KEY_F7, R_KEY_F8, R_KEY_F9, R_KEY_F10, R_KEY_F11, R_KEY_F12,
 	R_KEY_SHIFT = 1101, R_KEY_CTRL = 1102,
 	R_KEY_UP = 1103, R_KEY_DOWN, R_KEY_LEFT, R_KEY_RIGHT,
 	R_KEY_ESC = 1107, R_KEY_BACKSPACE = 1108,
+	R_KEY_TAB = 1109, R_KEY_DELETE = 1110, R_KEY_PGUP = 1111, R_KEY_PGDN = 1112,
 } r_key;
 
 bool  r_any_key_pressed(void);      /* any key or left-click this frame (splash skip) */
 bool  r_key_pressed(int key);       /* went down this frame (edge) */
 bool  r_key_down(int key);          /* held */
+int   r_last_key_pressed(void);     /* next pressed r_key code this frame (0 = none) — key rebind */
 int   r_char_pressed(void);         /* next queued typed char (0 = none) — name entry */
 void  r_poll_input(void);           /* refresh key edges on a frame that skips drawing
                                        (scene reloads) — else the old edges fire twice */
