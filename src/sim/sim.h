@@ -272,6 +272,10 @@ void sim_warp(sim_state *s, int x, int y);
  * player's tile facing forward. Costs 1 ammo. */
 void sim_drop_bomb(sim_state *s);
 
+/* "John Harakiri" (RE 0x41fc90): if idle and alive, trigger clean self-destruct
+ * so the player can escape softlocked positions (DELETE by default). */
+void sim_harakiri(sim_state *s);
+
 /* respawn the player at the spawn tile after a death (keeps crystals/pickups).
  * The player death path leaves p.alive=false and does NOT auto-respawn — the
  * caller (main) drives the death sequence, then calls this to continue. */

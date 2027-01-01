@@ -186,12 +186,15 @@ void r_screenshot(const char *path);
 typedef enum {
 	R_KEY_W = 'W', R_KEY_A = 'A', R_KEY_S = 'S', R_KEY_D = 'D',
 	R_KEY_Q = 'Q', R_KEY_E = 'E', R_KEY_R = 'R', R_KEY_F = 'F', R_KEY_G = 'G',
+	R_KEY_B = 'B', R_KEY_Z = 'Z', R_KEY_X = 'X', R_KEY_C = 'C',
+	R_KEY_MINUS = '-', R_KEY_EQUAL = '=',
 	R_KEY_SPACE = ' ', R_KEY_ENTER = '\n',
 	R_KEY_F1 = 1001, R_KEY_F2, R_KEY_F3, R_KEY_F4, R_KEY_F5, R_KEY_F6,
 	R_KEY_F7, R_KEY_F8, R_KEY_F9, R_KEY_F10, R_KEY_F11, R_KEY_F12,
 	R_KEY_SHIFT = 1101, R_KEY_CTRL = 1102,
 	R_KEY_UP = 1103, R_KEY_DOWN, R_KEY_LEFT, R_KEY_RIGHT,
 	R_KEY_ESC = 1107, R_KEY_BACKSPACE = 1108,
+	R_KEY_TAB = 1109, R_KEY_DELETE = 1110, R_KEY_PGUP = 1111, R_KEY_PGDN = 1112,
 } r_key;
 
 bool  r_any_key_pressed(void);      /* any key or left-click this frame (splash skip) */

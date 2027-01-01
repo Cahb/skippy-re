@@ -175,6 +175,27 @@ int main(void)
 		       "catcher & thrower dropping into void emit SIM_EV_EFALL and SIM_EV_TFALL");
 	}
 
+	printf("John Harakiri (RE 0x41fc90):\n");
+	{
+		make_flat(8, 6, 1);
+		lvl.tiles[4][3].type = TT_SPAWN;
+		lvl.tiles[4][3].clip_rule = 1;
+		sim_init(&sim, &lvl);
+
+		/* mid-hop: ignored (move_turn_state != 0) */
+		sim_forward(&sim);
+		sim_harakiri(&sim);
+		expect(sim.p.alive && sim.p.moving, "harakiri ignored while mid-hop");
+
+		/* settle to idle (first tick chains buf_move from sim_forward; second lands idle) */
+		sim_tick(&sim, 0.25f);
+		sim_tick(&sim, 0.25f);
+		sim.num_events = 0;
+		sim_harakiri(&sim);
+		expect(!sim.p.alive && has_event(SIM_EV_SPLAT),
+		       "harakiri while idle kills player and emits SIM_EV_SPLAT");
+	}
+
 	printf(fails ? "test_sim: %d FAILURE(S)\n" : "test_sim: all ok\n", fails);
 	return fails != 0;
 }

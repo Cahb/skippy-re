@@ -54,7 +54,7 @@ bool game_init(struct game *g, const char *base, const gam_manifest *man,
 	freecam_sync(&g->fc, cam);
 	if (getenv("FREECAM"))
 		g->fc.active = true;
-	g->boom = (struct cam_smooth){ .fx = sim.p.fwd_x, .fy = sim.p.fwd_y, .pitch = 0.686f };
+	cam_smooth_init(&g->boom, sim.p.fwd_x, sim.p.fwd_y);
 	g->anim = (struct player_anim){ .clip = ANI_IDLE2 };
 	g->pick = (struct picker){ .kind = PICK_NONE };
 
@@ -121,6 +121,8 @@ void level_enter_reset(struct game *g)
 	g->lastsec_next = 10.0f;   /* covers levels that START under 10s on the clock */
 	g->boom.fx = sim.p.fwd_x;
 	g->boom.fy = sim.p.fwd_y;
+	g->boom.yaw_off = 0.0f;
+	g->boom.overview = false;
 	g->anim.clip = ANI_IDLE2;
 	g->anim.frame = 0.0f;
 	g->anim.idle_t = 0.0f;

@@ -12,11 +12,28 @@ typedef struct {
 	bool   active;
 } freecam;
 
-/* smoothed follow/boom camera state: eased facing (fx,fy) + boom pitch (rad). */
+/* smoothed follow/boom camera state: eased facing (fx,fy), boom pitch & distance,
+ * plus user-controlled zoom/orbit/pitch/overview (RE 0x419c30..0x419dd5). */
 struct cam_smooth {
 	float fx, fy;
-	float pitch;
+	float pitch;       /* live smoothed elevation (rad) */
+	float user_pitch;  /* player-selected elevation (rad, default ~39deg, max 89deg) */
+	float dist;        /* live smoothed boom radius (units) */
+	float dist_user;   /* player-selected zoom radius (2..20, default 7.1) */
+	float yaw_off;     /* manual azimuth offset (rad, CamMode Left/Right) */
+	bool  overview;    /* hold-to-overview active this frame (glides dist -> 40) */
 };
+
+/* initialize boom camera defaults facing (fwd_x, fwd_y). */
+void     cam_smooth_init(struct cam_smooth *cs, float fwd_x, float fwd_y);
+
+/* apply one frame of player camera controls (RE 0x419c30..0x419dd5):
+ *   zoom_dir:  -1 Zoom In, +1 Zoom Out (10 u/s, clamped [2, 20])
+ *   yaw_dir:   -1 CamMode Left, +1 CamMode Right (1 rad/s)
+ *   pitch_dir: -1 CamMode Down, +1 CamMode Up (50 deg/s, clamped [default, 89 deg])
+ *   overview:  hold-to-overview (target dist -> 40 while held) */
+void     cam_control_update(struct cam_smooth *cs, float dt,
+                            int zoom_dir, int yaw_dir, int pitch_dir, bool overview);
 
 /* seed freecam yaw/pitch/eye from an existing look-at camera. */
 void     freecam_sync(freecam *fc, r_camera cam);

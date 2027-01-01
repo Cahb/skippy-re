@@ -372,7 +372,7 @@ static void check_transitions(struct game *g)
 		g->death_x = sim.p.rx;   /* lock the camera on the death cell */
 		g->death_y = sim.p.ry;
 		g->death_z = sim.p.rz;
-		g->death_a0 = atan2f(-g->boom.fy, -g->boom.fx);
+		g->death_a0 = atan2f(-g->boom.fy, -g->boom.fx) + g->boom.yaw_off;
 		return;
 	}
 	if (lvl.time_limit > 0) {
@@ -414,15 +414,27 @@ static void check_transitions(struct game *g)
 	}
 }
 
-/* TANK controls: W/S forward/back, A/D turn, SPACE drop bomb (Inverse debuff flips them). */
-static void tank_input(void)
+/* TANK controls + player camera/action controls (RE FUN_00403940 & 0x419c30..0x41fc90):
+ * W/S or UP/DOWN hop, A/D or LEFT/RIGHT turn, SPACE/B drop bomb, DELETE Harakiri,
+ * Q/= Zoom In, Z/- Zoom Out, TAB OverView, X/C CamMode Left/Right, PgUp/PgDn Pitch. */
+static void tank_input(struct game *g, float dt)
 {
 	bool inv = sim.inverse_t > 0.0f;
-	if      (r_key_down(R_KEY_W)) (inv ? sim_back : sim_forward)(&sim);
-	else if (r_key_down(R_KEY_S)) (inv ? sim_forward : sim_back)(&sim);
-	if      (r_key_pressed(R_KEY_A)) sim_turn(&sim, inv ? +1 : -1);
-	else if (r_key_pressed(R_KEY_D)) sim_turn(&sim, inv ? -1 : +1);
-	if (r_key_pressed(R_KEY_SPACE)) sim_drop_bomb(&sim);
+	if      (r_key_down(R_KEY_W) || r_key_down(R_KEY_UP))    (inv ? sim_back : sim_forward)(&sim);
+	else if (r_key_down(R_KEY_S) || r_key_down(R_KEY_DOWN))  (inv ? sim_forward : sim_back)(&sim);
+	if      (r_key_pressed(R_KEY_A) || r_key_pressed(R_KEY_LEFT))  sim_turn(&sim, inv ? +1 : -1);
+	else if (r_key_pressed(R_KEY_D) || r_key_pressed(R_KEY_RIGHT)) sim_turn(&sim, inv ? -1 : +1);
+	if (r_key_pressed(R_KEY_SPACE) || r_key_pressed(R_KEY_B))
+		sim_drop_bomb(&sim);
+	if (r_key_pressed(R_KEY_DELETE))
+		sim_harakiri(&sim);
+
+	int zoom_dir  = (r_key_down(R_KEY_Z) || r_key_down(R_KEY_MINUS)) ? +1
+	              : (r_key_down(R_KEY_Q) || r_key_down(R_KEY_EQUAL)) ? -1 : 0;
+	int yaw_dir   = r_key_down(R_KEY_C) ? +1 : r_key_down(R_KEY_X) ? -1 : 0;
+	int pitch_dir = r_key_down(R_KEY_PGUP) ? +1 : r_key_down(R_KEY_PGDN) ? -1 : 0;
+	bool overview = r_key_down(R_KEY_TAB);
+	cam_control_update(&g->boom, dt, zoom_dir, yaw_dir, pitch_dir, overview);
 }
 
 /* modifier / debug keys that work across the live modes (F1 freecam + F2 shot are
@@ -697,7 +709,9 @@ int main(int argc, char **argv)
 					g_scene.obstacle_shatter[x][y] -= gdt;
 
 		if (gameplay_input(&g))
-			tank_input();
+			tank_input(&g, dt);
+		else
+			g.boom.overview = false;
 		sim_tick(&sim, gdt);
 		if (getenv("SNDDBG")) {           /* paraglide drain tap: log every charge change */
 			static int pg_prev = -1;

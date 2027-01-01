@@ -896,11 +896,23 @@ static void spawn_bomb_at(sim_state *s, int cx, int cy, sim_dir facing, bool fro
 void sim_drop_bomb(sim_state *s)
 {
 	if (s->bomb_cd > 0.0f || s->inv[PU_BOMBS] <= 0 || !s->p.alive || s->p.falling
-	    || s->p.moving || s->p.turning || s->p.glue_t > 0.0f)
+	    || s->p.moving || s->p.turning || s->p.glue_t > 0.0f || s->p.tele_state != 0)
 		return;
 	s->inv[PU_BOMBS]--;                       /* consume one ammo */
 	s->bomb_cd = BOMB_CD;
 	spawn_bomb_at(s, s->p.cx, s->p.cy, s->p.facing, true);
+}
+
+/* "John Harakiri" (RE 0x41fc90): when idle (move_turn_state == 0), set death
+ * state (0x11f = 6) so the player can escape softlocks cleanly. */
+void sim_harakiri(sim_state *s)
+{
+	sim_player *p = &s->p;
+	if (!p->alive || p->moving || p->turning || p->falling || p->launching
+	    || p->gliding || p->tele_state != 0)
+		return;
+	raise_event(s, SIM_EV_SPLAT, p->rx, p->ry, p->rz);
+	kill_player(s);
 }
 
 /* a thrower enemy lobs a bomb at John when he's within one tile (Chebyshev-1), 2s cd.

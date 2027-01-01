@@ -905,6 +905,12 @@ static int rl_key(int key)
 	case R_KEY_RIGHT: return KEY_RIGHT;
 	case R_KEY_ESC:   return KEY_ESCAPE;
 	case R_KEY_BACKSPACE: return KEY_BACKSPACE;
+	case R_KEY_TAB:   return KEY_TAB;
+	case R_KEY_DELETE: return KEY_DELETE;
+	case R_KEY_PGUP:  return KEY_PAGE_UP;
+	case R_KEY_PGDN:  return KEY_PAGE_DOWN;
+	case R_KEY_MINUS: return KEY_MINUS;
+	case R_KEY_EQUAL: return KEY_EQUAL;
 	default:          return key;   /* 'A'..'Z' match raylib letter codes */
 	}
 }
