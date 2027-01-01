@@ -105,6 +105,36 @@ static void shell_frame(struct game *g)
 	r_end_frame();
 }
 
+/* check highscore qualification at run end (victory or game-over). If qualified,
+ * arm MS_NAME_ENTRY in GM_PAUSED and return false (no scene reload yet); otherwise
+ * transition straight to the victory ending or a fresh run and return true. */
+static bool finish_run_records(struct game *g, bool victory)
+{
+	menu_refresh_records(&g->menu, g->base);
+	if (hsc_qualifies(&g->menu.records, (uint32_t)(g->score > 0 ? g->score : 0)) >= 0) {
+		g->menu.scr = MS_NAME_ENTRY;
+		g->menu.name_for = NE_HIGHSCORE;
+		g->menu.name_max = MENU_NAME_MAX;
+		g->menu.depth = 0;
+		g->menu.edit_len = 0;
+		g->menu.edit[0] = 0;
+		g->ending_entry = victory;
+		g->gameover_entry = !victory;
+		g->mode = GM_PAUSED;
+		g->mode_t = 0.0f;
+		return false;
+	}
+	if (victory) {
+		game_enter_ending(g);
+		return true;
+	}
+	g->hp = HP_START;
+	audio_music_reset();
+	g->score = 0;
+	game_enter_level(g, 0, true);
+	return true;
+}
+
 /* per-mode pre-tick logic: advance the scripted VM, or resolve an ENTER prompt.
  * Returns true if a level (re)load fired — the caller restarts the frame. */
 static bool mode_update(struct game *g, float dt)
@@ -127,8 +157,12 @@ static bool mode_update(struct game *g, float dt)
 				}
 			}
 		}
-		if (g->mode == GM_MENU) {                    /* the real title menu */
+		if (g->mode == GM_MENU) {                    /* the real title menu / ending credits */
 			enum menu_action act = menu_update(&g->menu, g->base);
+			if (g->in_ending && g->menu.scr == MS_NONE) {
+				game_enter_menu(g);          /* credits dismissed -> reload title menu */
+				return true;
+			}
 			if (act == MA_NEW_GAME) {
 				sim.protect_t = 0.0f;
 				sim.enemy_freeze_t = 0.0f;
@@ -188,6 +222,11 @@ static bool mode_update(struct game *g, float dt)
 			return false;
 		}
 		if (g->menu.scr == MS_NONE) {        /* the menu closed itself */
+			if (g->ending_entry) {           /* ...after the final-level records flow */
+				g->ending_entry = false;
+				game_enter_ending(g);
+				return true;
+			}
 			if (g->gameover_entry) {         /* ...after the game-over records flow */
 				g->gameover_entry = false;
 				g->hp = HP_START;
@@ -223,28 +262,14 @@ static bool mode_update(struct game *g, float dt)
 		if (g->mode_t > 0.6f && r_key_pressed(R_KEY_ENTER)) {
 			if (lvl.is_bonus) {            /* bonus levels: dying is harmless — the try is
 			                                  simply over, move on to the next level */
+				if (game_is_last_level(g))
+					return finish_run_records(g, true);
 				game_enter_level(g, g->cur + 1, true);
 				return true;
 			}
 			g->hp -= 1;
-			if (g->hp <= 0) {              /* last life: game over */
-				menu_refresh_records(&g->menu, g->base);
-				if (hsc_qualifies(&g->menu.records, (uint32_t)(g->score > 0 ? g->score : 0)) >= 0) {
-					g->menu.scr = MS_NAME_ENTRY;   /* earn a spot: type the name first */
-					g->menu.depth = 0;
-					g->menu.edit_len = 0;
-					g->menu.edit[0] = 0;
-					g->gameover_entry = true;
-					g->mode = GM_PAUSED;
-					g->mode_t = 0.0f;
-					return false;
-				}
-				g->hp = HP_START;          /* no record: straight to a fresh run */
-				audio_music_reset();
-				g->score = 0;
-				game_enter_level(g, 0, true);
-				return true;
-			}
+			if (g->hp <= 0)                /* last life: game over */
+				return finish_run_records(g, false);
 			sim_respawn_player(&sim);      /* HP left: respawn in place, no loading */
 			level_enter_reset(g);
 			g->level_time = 0.0f;          /* a fresh try gets a fresh level clock */
@@ -256,28 +281,14 @@ static bool mode_update(struct game *g, float dt)
 		if (g->mode_t > 0.6f && r_key_pressed(R_KEY_ENTER)) {
 			if (lvl.is_bonus) {            /* bonus level: the timed try is simply over,
 			                                  move on to the next level (like bonus death) */
+				if (game_is_last_level(g))
+					return finish_run_records(g, true);
 				game_enter_level(g, g->cur + 1, true);
 				return true;
 			}
 			g->hp -= 1;
-			if (g->hp <= 0) {              /* last life: game over (records flow, as DEATH) */
-				menu_refresh_records(&g->menu, g->base);
-				if (hsc_qualifies(&g->menu.records, (uint32_t)(g->score > 0 ? g->score : 0)) >= 0) {
-					g->menu.scr = MS_NAME_ENTRY;
-					g->menu.depth = 0;
-					g->menu.edit_len = 0;
-					g->menu.edit[0] = 0;
-					g->gameover_entry = true;
-					g->mode = GM_PAUSED;
-					g->mode_t = 0.0f;
-					return false;
-				}
-				g->hp = HP_START;
-				audio_music_reset();
-				g->score = 0;
-				game_enter_level(g, 0, true);
-				return true;
-			}
+			if (g->hp <= 0)                /* last life: game over (records flow, as DEATH) */
+				return finish_run_records(g, false);
 			game_enter_level(g, g->cur, false);   /* restart the level */
 			return true;
 		}
@@ -285,6 +296,11 @@ static bool mode_update(struct game *g, float dt)
 	case GM_COMPLETE:
 		if (g->mode_t <= 0.4f)
 			return false;
+		if (game_is_last_level(g)) {           /* final level beaten: highscore -> Final\JJ */
+			if (r_key_pressed(R_KEY_ENTER))
+				return finish_run_records(g, true);
+			return false;
+		}
 		if (g->menu.scr != MS_NONE) {          /* the Save flow over the score screen */
 			enum menu_action act = menu_update(&g->menu, g->base);
 			if (act >= MA_SAVE_SLOT0 && act < MA_SAVE_SLOT0 + SAV_SLOTS) {
@@ -383,8 +399,7 @@ static void check_transitions(struct game *g)
 	}
 	if (!sim.p.moving && !sim.p.turning && !sim.p.falling
 	    && lvl.tiles[sim.p.cx][sim.p.cy].type == TT_EXIT
-	    && (int)sim.p.crystals >= (int)lvl.crystals_needed
-	    && g->cur < g->man.num_levels - 1) {
+	    && (int)sim.p.crystals >= (int)lvl.crystals_needed) {
 		/* itemized tally per the original's formula; the run total advances here */
 		score_compute(&g->summary, &sim, &lvl,
 		              (float)lvl.time_limit - g->level_time, g->score);
@@ -394,6 +409,8 @@ static void check_transitions(struct game *g)
 		g->comp_sel = 0;
 		g->menu = (struct menu){0};
 		r_play_sound(g_scene.snd_levelcomplete);   /* clapping on entering the open exit */
+		if (game_is_last_level(g))
+			audio_music_want(g->base, "gameover"); /* RE FUN_00414df0: final summary track */
 	}
 }
 
@@ -613,7 +630,7 @@ static void render_scene_and_hud(struct game *g, r_camera view)
 			draw_debug(g, sh);
 		hud_draw_status(sw, sh, g->mode == GM_DEATH, g->mode_t,
 		                g->mode == GM_COMPLETE, g->mode_t, g->mode == GM_TIMEOUT, g->hp,
-		                &g->summary, g->comp_sel, g->t_accum);
+		                &g->summary, g->comp_sel, game_is_last_level(g), g->t_accum);
 		if (g->mode == GM_PAUSED
 		    || (g->mode == GM_COMPLETE && g->menu.scr != MS_NONE)) {
 			r_draw_rect(0, 0, (float)sw, (float)sh, (r_color){ 0, 0, 0, 110 });

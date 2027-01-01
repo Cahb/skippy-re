@@ -55,7 +55,9 @@ struct game {
 	struct menu menu;           /* the theme-panel menu state (GM_MENU / GM_PAUSED) */
 	int   comp_sel;             /* complete screen: 0 = Next, 1 = Save */
 	bool  quit;                 /* menu Exit chosen: leave the main loop */
-	bool  gameover_entry;       /* name-entry/records flow active; restart when it closes */
+	bool  gameover_entry;       /* game-over records flow active; restart when it closes */
+	bool  ending_entry;         /* final-level records flow active; enter ending when it closes */
+	bool  in_ending;            /* GM_MENU is showing the Final\JJ victory celebration */
 	float level_time;           /* seconds into the current level */
 	float lastsec_next;         /* next LastSeconds tick fires when remaining < this
 	                             * (armed to 10, then floor(remaining) — RE game_tick) */
@@ -93,6 +95,7 @@ bool game_init(struct game *g, const char *base, const gam_manifest *man,
 /* ---- predicates (derived facts, computed from the mode) ---- */
 bool  mode_scripted(const struct game *g);          /* MENU || INTRO */
 bool  gameplay_input(const struct game *g);         /* tank controls live this frame */
+bool  game_is_last_level(const struct game *g);     /* cur is the manifest's final level */
 float game_gdt(const struct game *g, float dt, bool step);  /* the single freeze authority */
 
 /* ---- transitions ---- */
@@ -116,5 +119,9 @@ bool game_load_slot(struct game *g, int slot);
 
 /* return to the title menu (reload the demo backdrop + Main track). */
 void game_enter_menu(struct game *g);
+
+/* enter the post-victory ending celebration (RE FUN_00414df0: Final\JJ scene +
+ * Final CD track + credits screen, falling back to DemoLevelForest if absent). */
+void game_enter_ending(struct game *g);
 
 #endif /* GAME_MODE_H */

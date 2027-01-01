@@ -131,7 +131,7 @@ void hud_draw(int sw, int sh, float ps, int cur, int hp, float level_time, float
 
 void hud_draw_status(int sw, int sh, bool dying, float death_t,
                      bool level_done, float done_t, bool timed_out, int hp,
-                     const score_summary *sum, int comp_sel, float t)
+                     const score_summary *sum, int comp_sel, bool final_level, float t)
 {
 	/* death overlay: dim the frozen scene, then the angel prompt */
 	if (dying && death_t > 0.6f) {
@@ -150,7 +150,8 @@ void hud_draw_status(int sw, int sh, bool dying, float death_t,
 		float ps = sh / 720.0f;
 		r_color grn = { 120, 235, 190, 255 };
 		r_draw_rect(0, 0, (float)sw, (float)sh, (r_color){ 0, 0, 0, 120 });
-		const char *ttl = lvl.is_bonus ? "BONUS CLEARED" : "LEVEL COMPLETED";
+		const char *ttl = final_level ? "GAME COMPLETED"
+		                : (lvl.is_bonus ? "BONUS CLEARED" : "LEVEL COMPLETED");
 		int p1 = 40;
 		int w1 = (int)(strlen(ttl) * p1 * 0.5f);
 		r_draw_text(ttl, sw / 2 - w1 / 2, (int)(sh * 0.10f), p1, (r_color){ 235, 150, 60, 255 });
@@ -172,21 +173,30 @@ void hud_draw_status(int sw, int sh, bool dying, float death_t,
 			snprintf(b, sizeof b, "%d", sum->total_score);
 			font2_text(g_scene.font2_tex, b, sw * 0.86f, ty, gh, grn, 1);
 		}
-		/* Next / Save selector (the original's gloved pair under the tally) */
+		/* Next / Save selector (the original's gloved pair under the tally).
+		 * On the final level the run is finished, so show Continue only (no Save). */
 		{
 			static const char *const OPT[2] = {
 				"Next",
 				"Save",
 			};
 			float gh = 28 * ps;
-			for (int i = 0; i < 2; i++) {
-				float y = sh * (0.80f + 0.065f * i);
-				r_color c = i == comp_sel ? (r_color){ 255, 210, 90, 255 }
-				                          : (r_color){ 235, 235, 240, 255 };
-				font2_text_wave(g_scene.font2_tex, OPT[i], sw * 0.5f, y, gh, c, 2,
+			if (final_level) {
+				float y = sh * 0.82f;
+				r_color c = (r_color){ 255, 210, 90, 255 };
+				font2_text_wave(g_scene.font2_tex, "Continue", sw * 0.5f, y, gh, c, 2,
 				                t, y * 0.05f);
-				if (i == comp_sel)
-					draw_gloves(OPT[i], sw * 0.5f, y, gh, ps);
+				draw_gloves("Continue", sw * 0.5f, y, gh, ps);
+			} else {
+				for (int i = 0; i < 2; i++) {
+					float y = sh * (0.80f + 0.065f * i);
+					r_color c = i == comp_sel ? (r_color){ 255, 210, 90, 255 }
+					                          : (r_color){ 235, 235, 240, 255 };
+					font2_text_wave(g_scene.font2_tex, OPT[i], sw * 0.5f, y, gh, c, 2,
+					                t, y * 0.05f);
+					if (i == comp_sel)
+						draw_gloves(OPT[i], sw * 0.5f, y, gh, ps);
+				}
 			}
 		}
 	}

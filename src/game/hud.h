@@ -18,10 +18,11 @@ enum game_screen { SCR_SPLASH, SCR_MENU, SCR_LOADING, SCR_PLAYING };
 void hud_draw(int sw, int sh, float ps, int cur, int hp, float level_time, float t_accum);
 
 /* full-screen end-of-attempt prompts (death / level-complete / timeout). `sum` is
- * the itemized tally shown on the level-complete screen. */
+ * the itemized tally shown on the level-complete screen; `final_level` switches
+ * the completion header to "GAME COMPLETED" and hides Save. */
 void hud_draw_status(int sw, int sh, bool dying, float death_t,
                      bool level_done, float done_t, bool timed_out, int hp,
-                     const score_summary *sum, int comp_sel, float t);
+                     const score_summary *sum, int comp_sel, bool final_level, float t);
 
 /* pre-gameplay shell screen (splash bitmap / loading bitmap / fallback text menu). */
 void hud_draw_shell(enum game_screen screen, r_tex splash_tex, r_tex load_tex);
