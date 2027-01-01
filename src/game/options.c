@@ -56,7 +56,7 @@ static const char *const ACT_LABEL[ACT_COUNT] = {
 
 game_options g_opts = {
 	.master = 70, .music = 60, .sfx = 70, .music_on = true, .shadows = 2,
-	.highlights = true, .fog = true,
+	.reflections = true, .highlights = true, .fog = true, .fullscreen = false,
 	.keys = {
 		[ACT_FORWARD]    = R_KEY_W,
 		[ACT_BACK]       = R_KEY_S,
@@ -136,6 +136,7 @@ void options_apply(void)
 	r_set_volume(R_VOL_MASTER, (float)g_opts.master / OPT_VOL_MAX);
 	r_set_volume(R_VOL_MUSIC, g_opts.music_on ? (float)g_opts.music / OPT_VOL_MAX : 0.0f);
 	r_set_volume(R_VOL_SFX, (float)g_opts.sfx / OPT_VOL_MAX);
+	r_set_fullscreen(g_opts.fullscreen);
 }
 
 static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
@@ -156,9 +157,11 @@ void options_load(const char *base)
 			else if (!strcmp(key, "vol_music"))  g_opts.music = clampi(v, 0, OPT_VOL_MAX);
 			else if (!strcmp(key, "vol_sfx"))    g_opts.sfx = clampi(v, 0, OPT_VOL_MAX);
 			else if (!strcmp(key, "music_on"))   g_opts.music_on = v != 0;
-			else if (!strcmp(key, "shadows"))    g_opts.shadows = clampi(v, 0, 2);
-			else if (!strcmp(key, "highlights")) g_opts.highlights = v != 0;
-			else if (!strcmp(key, "fog"))        g_opts.fog = v != 0;
+			else if (!strcmp(key, "shadows"))     g_opts.shadows = clampi(v, 0, 2);
+			else if (!strcmp(key, "reflections")) g_opts.reflections = v != 0;
+			else if (!strcmp(key, "highlights"))  g_opts.highlights = v != 0;
+			else if (!strcmp(key, "fog"))         g_opts.fog = v != 0;
+			else if (!strcmp(key, "fullscreen"))  g_opts.fullscreen = v != 0;
 			else {
 				for (int i = 0; i < ACT_COUNT; i++)
 					if (!strcmp(key, ACT_CFG_KEY[i]) && v > 0) {
@@ -179,9 +182,11 @@ void options_save(const char *base)
 	FILE *f = fopen(p, "w");
 	if (!f)
 		return;
-	fprintf(f, "vol_master=%d\nvol_music=%d\nvol_sfx=%d\nmusic_on=%d\nshadows=%d\nhighlights=%d\nfog=%d\n",
+	fprintf(f, "vol_master=%d\nvol_music=%d\nvol_sfx=%d\nmusic_on=%d\nshadows=%d\n"
+	           "reflections=%d\nhighlights=%d\nfog=%d\nfullscreen=%d\n",
 	        g_opts.master, g_opts.music, g_opts.sfx, g_opts.music_on ? 1 : 0, g_opts.shadows,
-	        g_opts.highlights ? 1 : 0, g_opts.fog ? 1 : 0);
+	        g_opts.reflections ? 1 : 0, g_opts.highlights ? 1 : 0,
+	        g_opts.fog ? 1 : 0, g_opts.fullscreen ? 1 : 0);
 	for (int i = 0; i < ACT_COUNT; i++)
 		fprintf(f, "%s=%d\n", ACT_CFG_KEY[i], g_opts.keys[i]);
 	fclose(f);

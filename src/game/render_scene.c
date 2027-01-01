@@ -314,15 +314,16 @@ static void draw_obj(const struct obj_render *o, r_vec3 pos, float base_yaw,
 	if (!want_additive)
 		return;
 	/* Environment reflection: re-draw each mesh sphere-mapped + additive over its base. */
-	for (int i = 0; i < o->n; i++) {
-		const struct obj_submesh *sm = &o->sm[i];
-		if (sm->mesh < 0 || sm->env_tex < 0)
-			continue;
-		float yaw, dz, sc;
-		mesh_anim_eval(&sm->anim, t, seed, &yaw, &dz, &sc);
-		r_vec3 p = { pos.x + sm->pos.x, pos.y + sm->pos.y, pos.z + sm->pos.z + dz };
-		r_draw_mesh_env(sm->mesh, sm->env_tex, p, (r_vec3){ sc, sc, sc }, base_yaw + yaw, 0, 0, 0.0f);
-	}
+	if (g_opts.reflections)
+		for (int i = 0; i < o->n; i++) {
+			const struct obj_submesh *sm = &o->sm[i];
+			if (sm->mesh < 0 || sm->env_tex < 0)
+				continue;
+			float yaw, dz, sc;
+			mesh_anim_eval(&sm->anim, t, seed, &yaw, &dz, &sc);
+			r_vec3 p = { pos.x + sm->pos.x, pos.y + sm->pos.y, pos.z + sm->pos.z + dz };
+			r_draw_mesh_env(sm->mesh, sm->env_tex, p, (r_vec3){ sc, sc, sc }, base_yaw + yaw, 0, 0, 0.0f);
+		}
 	/* Billboard glow sprites (camera-facing). */
 	for (int i = 0; i < o->nbb; i++)
 		r_draw_billboard(o->bb[i].tex,
@@ -1235,7 +1236,7 @@ static void draw_additive_fx(const struct render_frame *rf)
 		}
 	/* John's Environment shine (Castle knight's helmet/armor): the
 	 * reflection layer of his sub-meshes, riding the same animated frame as the body. */
-	if (!rf->dying) {
+	if (!rf->dying && g_opts.reflections) {
 		ani_clip *jc = &g_scene.john_anim.clips[rf->anim_clip];
 		int jfa = 0, jfb = 0;
 		float jt = 0.0f;

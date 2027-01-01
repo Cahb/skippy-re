@@ -319,25 +319,58 @@ void hud_draw_menu(int sw, int sh, float ps, const struct menu *m, float t)
 	case MS_OPTIONS: {
 		static const int OPT_MC[MENU_OPT_N] = {
 			THM_MC_AUD_SOUNDVOL, THM_MC_AUD_CDVOL, THM_MC_AUD_3DSOUND,
-			THM_MC_AUD_CDMUSIC,  THM_MC_OPT_CONTROL, THM_MC_OPTIONS,
+			THM_MC_AUD_CDMUSIC,  THM_MC_OPT_VIDEO, THM_MC_OPT_CONTROL,
+			THM_MC_OPTIONS,
 		};
-		font2_text(g_scene.font2_tex, "Options", cx, gy, gh * 1.3f,
+		float ostep = 35.0f * ps, ogh = 26.0f * ps;
+		font2_text(g_scene.font2_tex, "Options", cx, gy, gh * 1.25f,
 		           (r_color){ 255, 210, 90, 255 }, 2);
 		for (int i = 0; i < MENU_OPT_N; i++) {
-			float y = gy + gh * 1.8f + i * step;
+			float y = gy + gh * 1.65f + i * ostep;
 			const unsigned *oc = g_scene.th_menu_color[OPT_MC[i]];
-			menu_row(menu_opt_label(i), cx - 12 * ps, y, gh, oc, m->sel == i, 1, t, ps);
-			if (i <= 2) {
-				int v = i == 0 ? g_opts.master : i == 1 ? g_opts.music : g_opts.sfx;
-				snprintf(b, sizeof b, "< %2d >", v);
-				menu_row(b, cx + 16 * ps, y, gh, oc, m->sel == i, 0, t, ps);
-			} else if (i == 3) {
-				menu_row(g_opts.music_on ? "on" : "off",
-				         cx + 16 * ps, y, gh, oc, m->sel == i, 0, t, ps);
+			if (i <= 3) {
+				menu_row(menu_opt_label(i), cx - 12 * ps, y, ogh, oc, m->sel == i, 1, t, ps);
+				if (i <= 2) {
+					int v = i == 0 ? g_opts.master : i == 1 ? g_opts.music : g_opts.sfx;
+					snprintf(b, sizeof b, "< %2d >", v);
+					menu_row(b, cx + 16 * ps, y, ogh, oc, m->sel == i, 0, t, ps);
+				} else {
+					menu_row(g_opts.music_on ? "on" : "off",
+					         cx + 16 * ps, y, ogh, oc, m->sel == i, 0, t, ps);
+				}
+			} else {
+				menu_row(menu_opt_label(i), cx, y, ogh, oc, m->sel == i, 2, t, ps);
 			}
 		}
-		/* the rows aren't centred strings, so span the gloves across the column */
-		draw_gloves_span(cx, 190.0f * ps, gy + gh * 1.8f + m->sel * step, gh, ps);
+		if (m->sel <= 3)
+			draw_gloves_span(cx, 190.0f * ps, gy + gh * 1.65f + m->sel * ostep, ogh, ps);
+		break;
+	}
+	case MS_VIDEO: {
+		static const int VID_MC[MENU_VID_N] = {
+			THM_MC_VID_SHADOW, THM_MC_VID_REFLECTION, THM_MC_VID_HIGHLIGHT,
+			THM_MC_VID_PARTICLE, THM_MC_OPT_VIDEO, THM_MC_OPT_VIDEO,
+		};
+		static const char *const SHAD_TXT[3] = { "off", "actors", "all" };
+		font2_text(g_scene.font2_tex, "Video", cx, gy, gh * 1.3f,
+		           (r_color){ 255, 210, 90, 255 }, 2);
+		for (int i = 0; i < MENU_VID_N; i++) {
+			float y = gy + gh * 1.8f + i * step;
+			const unsigned *vc = g_scene.th_menu_color[VID_MC[i]];
+			if (i < MENU_VID_N - 1) {
+				menu_row(menu_video_label(i), cx - 12 * ps, y, gh, vc, m->sel == i, 1, t, ps);
+				const char *val = i == 0 ? SHAD_TXT[g_opts.shadows % 3]
+				                : i == 1 ? (g_opts.reflections ? "on" : "off")
+				                : i == 2 ? (g_opts.highlights  ? "on" : "off")
+				                : i == 3 ? (g_opts.fog         ? "on" : "off")
+				                         : (g_opts.fullscreen  ? "on" : "off");
+				menu_row(val, cx + 16 * ps, y, gh, vc, m->sel == i, 0, t, ps);
+			} else {
+				menu_row(menu_video_label(i), cx, y, gh, vc, m->sel == i, 2, t, ps);
+			}
+		}
+		if (m->sel < MENU_VID_N - 1)
+			draw_gloves_span(cx, 190.0f * ps, gy + gh * 1.8f + m->sel * step, gh, ps);
 		break;
 	}
 	case MS_CONTROLS: {
@@ -400,12 +433,81 @@ void hud_draw_menu(int sw, int sh, float ps, const struct menu *m, float t)
 		}
 		break;
 	}
-	case MS_CREDITS:
-		font2_text(g_scene.font2_tex, "Credits", cx, gy, gh * 1.3f,
-		           (r_color){ 255, 210, 90, 255 }, 2);
-		font2_text(g_scene.font2_tex, "Skippy Ka'roo", cx, gy + gh * 2.2f, gh, white, 2);
-		font2_text(g_scene.font2_tex, "native rewrite", cx, gy + gh * 3.6f, gh * 0.85f, white, 2);
+	case MS_CREDITS: {
+		/* Original Fakt-Software credits (RE Karoo.exe 0x466d08..0x466fd4 / FUN_00431a60)
+		 * + native rewrite attribution. Scrolls continuously inside the menu panel;
+		 * UP/DOWN nudges scroll position and ENTER/ESC dismisses. */
+		static const struct { const char *text; bool heading; } CREDITS[] = {
+			{ "KA'ROO / SKIPPY ADVENTURES", true },
+			{ "Fakt-Software (2001)", false },
+			{ "", false },
+			{ "PROGRAMMING", true },
+			{ "DarkLight2 3D-Engine: Andreas Lenk", false },
+			{ "Representation & Particles: Marco Kalweit", false },
+			{ "3D-Sound & Gameplay & Control: Falk Moeckel", false },
+			{ "", false },
+			{ "GRAPHICS", true },
+			{ "Models, Textures & Menu: Thomas Heinschke", false },
+			{ "", false },
+			{ "SOUND", true },
+			{ "FX & Music: Fredrik Sand", false },
+			{ "", false },
+			{ "LEVELDESIGN", true },
+			{ "Sandra Tieg", false },
+			{ "", false },
+			{ "TOOLS", true },
+			{ "Leveleditor, Particlesystemeditor, PlugIns", false },
+			{ "", false },
+			{ "TESTING", true },
+			{ "Christoph Heinschke", false },
+			{ "Sven Kalweit", false },
+			{ "Kristin Hoffmann", false },
+			{ "Daniel Reschke", false },
+			{ "Barbara Holler", false },
+			{ "Sebastian Holler", false },
+			{ "", false },
+			{ "GREETINGS", true },
+			{ "Harriet Bach, Thomas Moeckel, Rene Bauer", false },
+			{ "Holger Nippe, John Carmack, Frank Pleitz", false },
+			{ "Mareen Franke, Werner Remke, Jochen Hamma", false },
+			{ "Oliver Tomaschewski, Tobias Huettner", false },
+			{ "Sven Trautrims, it works, Lars Uhlmann", false },
+			{ "Michael Kaempf, Marcus Weidlich, George Lucas", false },
+			{ "", false },
+			{ "NATIVE C11 REWRITE", true },
+			{ "skippy-re (C11 / raylib)", false },
+			{ "Clean-room RE & native port", false },
+		};
+		const int nc = (int)(sizeof CREDITS / sizeof CREDITS[0]);
+		r_color hdr_c = mc(g_scene.th_menu_color[THM_MC_CREDITS][1], (r_color){ 255, 210, 90, 255 });
+		r_color txt_c = mc(g_scene.th_menu_color[THM_MC_CREDITS][0], white);
+		font2_text(g_scene.font2_tex, "Credits", cx, gy - 12 * ps, gh * 1.2f, hdr_c, 2);
+		float top_y = gy + gh * 1.15f;
+		float bot_y = sh * 0.5f + pw * 0.36f;
+		float view_h = bot_y - top_y;
+		float lh = 22.0f * ps;
+		float total_h = nc * lh + view_h;
+		float scroll = fmodf(t * 28.0f * ps + (float)m->sel * 36.0f * ps, total_h);
+		if (scroll < 0.0f) scroll += total_h;
+		for (int i = 0; i < nc; i++) {
+			if (!CREDITS[i].text[0])
+				continue;
+			float y = bot_y - scroll + i * lh;
+			if (y < top_y - lh * 0.25f || y > bot_y - lh * 0.5f)
+				continue;
+			/* fade smoothly near the top/bottom panel edges */
+			float edge = 1.0f;
+			if (y < top_y + lh) edge = (y - top_y + lh * 0.25f) / (lh * 1.25f);
+			else if (y > bot_y - lh * 1.5f) edge = (bot_y - lh * 0.5f - y) / lh;
+			if (edge < 0.0f) edge = 0.0f;
+			if (edge > 1.0f) edge = 1.0f;
+			r_color c = CREDITS[i].heading ? hdr_c : txt_c;
+			c.a = (uint8_t)(255.0f * edge);
+			float ch = (CREDITS[i].heading ? 19.5f : 16.5f) * ps;
+			font2_text(g_scene.font2_tex, CREDITS[i].text, cx, y, ch, c, 2);
+		}
 		break;
+	}
 	case MS_NAME_ENTRY:
 		font2_text(g_scene.font2_tex,
 		           m->name_for == NE_SAVE ? "Save slot name:" : "New record!",

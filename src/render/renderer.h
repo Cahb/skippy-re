@@ -196,6 +196,7 @@ void r_draw_rect(float x, float y, float w, float h, r_color c);      /* filled 
 void r_draw_circle(float cx, float cy, float rad, r_color c);         /* filled */
 void r_draw_line(float x1, float y1, float x2, float y2, float w, r_color c);
 void r_screen_size(int *w, int *h);      /* current framebuffer size */
+void r_set_fullscreen(bool on);          /* toggle fullscreen/windowed (no-op if already matching) */
 void r_draw_fullscreen(r_tex tex, r_color tint);  /* stretch a texture over the whole screen */
 
 void r_end_frame(void);                  /* r_present / swap */

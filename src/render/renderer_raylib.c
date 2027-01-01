@@ -1309,6 +1309,12 @@ void r_screen_size(int *w, int *h)
     if (h) *h = GetScreenHeight();
 }
 
+void r_set_fullscreen(bool on)
+{
+    if (IsWindowReady() && IsWindowFullscreen() != on)
+        ToggleFullscreen();
+}
+
 void r_end_frame(void) { EndDrawing(); }
 
 float r_frame_time(void) { return GetFrameTime(); }
