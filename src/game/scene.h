@@ -191,6 +191,8 @@ struct scene {
 	r_sound      snd_bombtick, snd_explode; /* fuse burn + detonation */
 	r_sound      snd_destruct, snd_regen;    /* DestructField collapse (DestructStart) + regen (DestructRegen) */
 	r_sound      snd_obstacle, snd_ecaught;   /* obstacle blown open (Obstacle) + enemy blast-death (ExplosionCatcher) */
+	r_sound      snd_esplat, snd_tsplat;      /* catcher / thrower splat-death (SplatCatcher / SplatThrower) */
+	r_sound      snd_efall, snd_tfall;        /* catcher / thrower void-fall (FallCatcher / FallThrower) */
 	r_sound      snd_jumppad;                 /* jump-pad launch (MoveJumpPad; NONE in some themes) */
 	r_sound      snd_ethrow;                   /* thrower hop (MoveThrower — e.g. Castle cannon Kanone.wav) */
 	r_sound      snd_teleport;                /* teleporter warp (Teleporter) */

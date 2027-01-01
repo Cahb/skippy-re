@@ -34,6 +34,7 @@ static const int DY[4] = { 0, 0, -1, +1 };
 #define DESTRUCT_REGEN 5.0f  /* arm -> regenerate (RE: 5000ms; hole open 3.5s) */
 #define GLIDE_TRIGGER  2.0f  /* deploy paraglide once fallen more than this (RE: >2) */
 #define GLIDE_DESCENT  4.0f  /* paraglide sink rate (u/s) — RE: pos_z -= dt_ms*0.004 */
+#define TELE_DUR       0.5f  /* teleporter charge & arrival cooldown (RE: 500ms @0x45d6e8) */
 
 typedef enum { CK_FLOOR, CK_SOLID, CK_VOID } cell_kind;
 
@@ -227,7 +228,10 @@ static void place_entity(sim_state *s, sim_player *p, int x, int y, sim_dir f)
 	p->home_x = x;
 	p->home_y = y;
 	p->tele_lock_x = p->tele_lock_y = -1;   /* not fresh off a teleporter */
+	p->tele_state = 0;
+	p->tele_t = 0.0f;
 	p->buf_move = -1;
+	p->buf_turn = 0;
 	p->facing = f;
 	p->fwd_x = DX[f];
 	p->fwd_y = DY[f];
@@ -455,8 +459,9 @@ static bool enemy_occupies(const sim_state *s, int cx, int cy, const sim_player 
 
 static void step_entity(sim_state *s, sim_player *p, sim_dir d)
 {
-	if (!p->alive || p->moving || p->falling || p->turning || p->glue_t > 0.0f || p->launching)
-		return;   /* locked mid jumppad launch until it lands */
+	if (!p->alive || p->moving || p->falling || p->turning || p->glue_t > 0.0f
+	    || p->launching || p->tele_state != 0)
+		return;   /* locked mid jumppad launch / teleporter sequence */
 	/* paraglide: an airborne grid hop to any in-bounds cell (over gaps, onto ledges) — the
 	 * normal floor/step gates don't apply mid-air; the glide handler sinks + lands. */
 	if (p->gliding) {
@@ -514,8 +519,10 @@ static void step_entity(sim_state *s, sim_player *p, sim_dir d)
 static void turn_entity(sim_state *s, sim_player *p, int cw)
 {
 	(void)s;   /* the turn's SFX moved to its completion (tick_entity), so s is unused here */
-	if (!p->alive || p->moving || p->falling || p->turning || p->glue_t > 0.0f || p->launching)
-		return;   /* no turning mid jumppad launch */
+	if (!p->alive || p->moving || p->falling || p->turning || p->glue_t > 0.0f
+	    || p->launching || p->tele_state != 0)
+		return;   /* no turning mid jumppad launch / teleporter sequence */
+	p->buf_turn = 0;
 	p->yaw_from = p->yaw_deg;
 	p->facing = cw > 0 ? CW[p->facing] : CCW[p->facing];
 	p->fwd_x = DX[p->facing];
@@ -534,14 +541,17 @@ static void turn_entity(sim_state *s, sim_player *p, int cw)
  * if idle. buf_move is cleared at the end of sim_tick, so it only reflects this frame's input. */
 void sim_forward(sim_state *s) { s->p.buf_move = s->p.facing;      step_entity(s, &s->p, s->p.facing); }
 void sim_back(sim_state *s)    { s->p.buf_move = OPP[s->p.facing]; step_entity(s, &s->p, OPP[s->p.facing]); }
-void sim_turn(sim_state *s, int cw) { turn_entity(s, &s->p, cw); }
-
-static void respawn_entity(sim_state *s, sim_player *p, bool is_player)
+void sim_turn(sim_state *s, int cw)
 {
-	if (is_player)
-		place_at_spawn(s);
-	else
-		place_entity(s, p, p->home_x, p->home_y, p->facing);
+	sim_player *p = &s->p;
+	/* RE FUN_0041fb50/0041fbf0 (pad3b 1-deep turn buffer): a turn pressed mid-hop
+	 * (while not already turning) is stashed and fired immediately on hop arrival. */
+	if (p->alive && p->moving && !p->turning && !p->falling && !p->launching
+	    && p->glue_t <= 0.0f && p->tele_state == 0 && p->buf_turn == 0) {
+		p->buf_turn = cw > 0 ? 1 : -1;
+		return;
+	}
+	turn_entity(s, p, cw);
 }
 
 /* player death: stop and mark dead — do NOT reposition. main runs the death
@@ -550,6 +560,10 @@ static void kill_player(sim_state *s)
 {
 	s->p.alive = false;
 	s->p.moving = s->p.falling = s->p.turning = false;
+	s->p.buf_move = -1;
+	s->p.buf_turn = 0;
+	s->p.tele_state = 0;
+	s->p.tele_t = 0.0f;
 	s->p.ride_kind = 0;   /* a dead player is not carried by any mover */
 }
 
@@ -1121,26 +1135,53 @@ static void ride_carry(sim_state *s, sim_player *p)
 	}
 }
 
-/* teleporter: warp to the paired tile if standing on one (not the tile just warped ONTO).
- * Per-entity lock (tele_lock) so you don't bounce straight back; cleared on step-off. Works
- * for enemies too (lured catchers warp — trap levels). Returns true if it warped. */
+/* teleporter (RE skippy_tick 0x438770, tile 0x0f, state byte +0xff):
+ * 3-phase sequence with 500ms (0x45d6e8) charge & arrival cooldown:
+ *   0 -> 1: entity rests on a teleporter -> lock input, emit sound, charge 500ms.
+ *   1 -> 2: after 500ms, warp to paired dest cell, set tele_lock, hold 500ms.
+ *   2 -> 0: after 500ms, unlock input (tele_lock prevents bounce until step-off).
+ * Works for enemies too (lured catchers warp — trap levels). */
 static bool try_teleport(sim_state *s, sim_player *p)
 {
 	bool on_lock = p->cx == p->tele_lock_x && p->cy == p->tele_lock_y;
+	if (p->tele_state != 0)
+		return true;
 	if (s->lvl->tiles[p->cx][p->cy].type == TT_TELEPORT && !on_lock
 	    && s->tele_dx[p->cx][p->cy] >= 0) {
-		int dx = s->tele_dx[p->cx][p->cy], dy = s->tele_dy[p->cx][p->cy];
-		p->cx = dx; p->cy = dy;
-		p->rx = dx + 0.5f; p->ry = dy + 0.5f; p->rz = cell_top(s, dx, dy);
-		p->tele_lock_x = dx; p->tele_lock_y = dy;
-		if (p == &s->p)
-			s->stats.teleports++;
+		p->tele_state = 1;
+		p->tele_t = 0.0f;
+		p->buf_move = -1;
+		p->buf_turn = 0;
 		raise_event(s, SIM_EV_TELEPORT, p->rx, p->ry, p->rz);
 		return true;
 	}
 	if (!on_lock)
 		p->tele_lock_x = p->tele_lock_y = -1;   /* stepped off the destination: re-arm */
 	return false;
+}
+
+static void tick_teleporting(sim_state *s, sim_player *p, float dt)
+{
+	p->tele_t += dt;
+	if (p->tele_state == 1 && p->tele_t >= TELE_DUR) {
+		int dx = s->tele_dx[p->cx][p->cy], dy = s->tele_dy[p->cx][p->cy];
+		if (dx >= 0 && dy >= 0) {
+			p->cx = dx; p->cy = dy;
+			p->rx = dx + 0.5f; p->ry = dy + 0.5f; p->rz = cell_top(s, dx, dy);
+			p->tele_lock_x = dx; p->tele_lock_y = dy;
+			if (p == &s->p)
+				s->stats.teleports++;
+			p->tele_state = 2;
+			p->tele_t = 0.0f;
+			raise_event(s, SIM_EV_TELEPORT, p->rx, p->ry, p->rz);
+		} else {
+			p->tele_state = 0;
+			p->tele_t = 0.0f;
+		}
+	} else if (p->tele_state == 2 && p->tele_t >= TELE_DUR) {
+		p->tele_state = 0;
+		p->tele_t = 0.0f;
+	}
 }
 
 /* jump-pad launch: rise ballistically to the tile's clip_rule height, then hop one cell
@@ -1191,8 +1232,10 @@ static void land_effects(sim_state *s, sim_player *p, bool is_player, bool was_s
 	 * rest here and main can trigger the level-complete — otherwise the seamless hop
 	 * chain carries him straight across the tile (same skip bug as the jump-pad below). */
 	if (is_player && s->lvl->tiles[p->cx][p->cy].type == TT_EXIT
-	    && p->crystals >= (int)s->lvl->crystals_needed)
+	    && p->crystals >= (int)s->lvl->crystals_needed) {
 		p->buf_move = -1;
+		p->buf_turn = 0;
+	}
 	/* teleporter: warp NOW, before ai_step/input hops the entity off (enemies warp too). */
 	if (try_teleport(s, p))
 		return;
@@ -1212,6 +1255,7 @@ static void land_effects(sim_state *s, sim_player *p, bool is_player, bool was_s
 	if (tt == TT_GLUE && !s->glue_used[p->cx][p->cy]) {
 		p->glue_t = GLUE_DUR;
 		p->sliding = false;
+		p->buf_turn = 0;
 		s->glue_used[p->cx][p->cy] = true;
 		if (is_player)
 			s->stats.glue++;
@@ -1285,12 +1329,14 @@ static void arrive_entity(sim_state *s, sim_player *p, bool is_player)
 	 * the world — either the target cell is empty (VOID), or it's a floor too high
 	 * to land on so we fall PAST it into the abyss. A reachable lower floor instead
 	 * lands (silent) or splats (its own sound), so it's excluded here. */
-	if (is_player && s->inv[PU_PARAGLIDE] <= 0) {   /* a held chute = survivable, no scream */
+	if (!is_player || s->inv[PU_PARAGLIDE] <= 0) {   /* a held chute = survivable, no scream */
 		cell_kind k = kind_at(s, p->cx, p->cy);
 		bool too_high = k == CK_FLOOR
 		                && cell_top(s, p->cx, p->cy) > p->fall_from + 0.01f;
 		if (k == CK_VOID || too_high)
-			raise_event(s, SIM_EV_FALL, p->rx, p->ry, p->rz);
+			raise_event(s, is_player ? SIM_EV_FALL
+			               : (p->is_thrower ? SIM_EV_TFALL : SIM_EV_EFALL),
+			            p->rx, p->ry, p->rz);
 	}
 }
 
@@ -1302,6 +1348,10 @@ void sim_warp(sim_state *s, int x, int y)
 	p->cx = x;
 	p->cy = y;
 	p->moving = p->turning = p->falling = false;
+	p->buf_move = -1;
+	p->buf_turn = 0;
+	p->tele_state = 0;
+	p->tele_t = 0.0f;
 	p->alive = true;
 	p->rx = x + 0.5f;
 	p->ry = y + 0.5f;
@@ -1433,7 +1483,15 @@ static void tick_falling(sim_state *s, sim_player *p, float dt, bool is_player)
 					raise_event(s, SIM_EV_SPLAT, p->rx, p->ry, p->rz);
 					kill_player(s);
 				} else {
-					respawn_entity(s, p, false);
+					/* RE FUN_00438770 (L42186) & FUN_00414df0 (L20201): a splatted
+					 * enemy dies permanently (plays SplatCatcher/SplatThrower,
+					 * enters death anim, drops pickup if rz>0, counts as kill). */
+					p->rz = ct;
+					p->falling = false;
+					p->dying_t = ENEMY_DEATH_DUR;
+					s->stats.enemies++;
+					raise_event(s, p->is_thrower ? SIM_EV_TSPLAT : SIM_EV_ESPLAT,
+					            p->rx, p->ry, p->rz);
 				}
 				return;
 			}
@@ -1493,14 +1551,22 @@ static void tick_moving(sim_state *s, sim_player *p, float dt, float mdur, bool 
 	if (p->move_t >= 1.0f) {
 		float over = p->move_t - 1.0f;   /* fractional overshoot to carry into a chained hop */
 		arrive_entity(s, p, is_player);
-		/* seamless chain: if a held direction was buffered and the arrival left us idle on
-		 * plain ground (not launched/teleported/gliding/sliding/glued), start the next hop
-		 * NOW carrying the overshoot — no 1-frame gap (the "stiff" pause between hops). */
-		if (is_player && p->buf_move >= 0 && !p->moving && !p->turning && !p->falling
-		    && !p->gliding && !p->launching && !p->sliding && p->glue_t <= 0.0f) {
-			step_entity(s, p, (sim_dir)p->buf_move);
-			if (p->moving && over > 0.0f && over < 1.0f)
-				p->move_t = over;
+		/* seamless chain: if a turn was pre-buffered (pad3b) or a hop direction is held,
+		 * start it NOW carrying the overshoot — pre-buffered turns take priority so
+		 * tapping A/D while holding W never drops. */
+		if (is_player && !p->moving && !p->turning && !p->falling && !p->gliding
+		    && !p->launching && !p->sliding && p->glue_t <= 0.0f && p->tele_state == 0) {
+			if (p->buf_turn != 0) {
+				int cw = p->buf_turn;
+				p->buf_turn = 0;
+				turn_entity(s, p, cw);
+				if (p->turning && over > 0.0f && over < 1.0f)
+					p->turn_t = over;
+			} else if (p->buf_move >= 0) {
+				step_entity(s, p, (sim_dir)p->buf_move);
+				if (p->moving && over > 0.0f && over < 1.0f)
+					p->move_t = over;
+			}
 		}
 		return;
 	}
@@ -1540,8 +1606,10 @@ static void tick_idle(sim_state *s, sim_player *p, bool is_player)
 		p->falling = true;
 		p->fall_v = FALL_V0;
 		p->fall_from = p->rz;
-		if (is_player && s->inv[PU_PARAGLIDE] <= 0)   /* chute in hand: calm, no scream */
-			raise_event(s, SIM_EV_FALL, p->rx, p->ry, p->rz);   /* nothing below -> scream */
+		if (!is_player || s->inv[PU_PARAGLIDE] <= 0)   /* chute in hand: calm, no scream */
+			raise_event(s, is_player ? SIM_EV_FALL
+			               : (p->is_thrower ? SIM_EV_TFALL : SIM_EV_EFALL),
+			            p->rx, p->ry, p->rz);   /* nothing below -> scream */
 		return;
 	}
 	p->rx = p->cx + 0.5f;
@@ -1575,6 +1643,7 @@ static void tick_entity(sim_state *s, sim_player *p, float dt, bool is_player)
 	}
 
 	if (p->launching) { tick_launching(s, p, dt, is_player); return; }
+	if (p->tele_state != 0) { tick_teleporting(s, p, dt); return; }
 
 	float mdur = is_player ? s->move_dur : s->move_dur * ENEMY_SLOW;
 	float tdur = is_player ? s->turn_dur : s->turn_dur * ENEMY_SLOW;
@@ -2047,7 +2116,8 @@ static bool platform_safe_landing(const sim_state *s, int x, int y)
 static void ai_step(sim_state *s, sim_player *e)
 {
 	if (!e->alive || e->removed || e->dying_t > 0.0f
-	    || e->moving || e->turning || e->falling || e->glue_t > 0.0f || e->launching)
+	    || e->moving || e->turning || e->falling || e->glue_t > 0.0f
+	    || e->launching || e->tele_state != 0)
 		return;
 	/* RE FUN_00412240 (0x4122d5): AI type 3 (crystal eater) consumes an uncollected
 	 * crystal when resting at its tile height. */
@@ -2081,6 +2151,8 @@ static void ai_step(sim_state *s, sim_player *e)
 
 void sim_tick(sim_state *s, float dt)
 {
+	if (s->p.alive)
+		s->stats.play_time += dt;                  /* un-rewound play time (RE god+0x170a65) */
 	if (s->speed_t > 0.0f)   s->speed_t   -= dt;   /* player buff/debuff timers count down */
 	if (s->slow_t > 0.0f)    s->slow_t    -= dt;
 	if (s->inverse_t > 0.0f) s->inverse_t -= dt;

@@ -230,8 +230,14 @@ void audio_play_event(const sim_event *e, r_camera view, float t)
 	case SIM_EV_REGEN:    snd = g_scene.snd_regen;   break;   /* collapsing field regenerated */
 	case SIM_EV_TELEPORT: snd = g_scene.snd_teleport; break;  /* teleporter warp */
 	case SIM_EV_SWITCH:   snd = g_scene.snd_switch;  break;   /* bridge switch click */
+	case SIM_EV_ESPLAT:   snd = g_scene.snd_esplat;  break;   /* catcher splat-death */
+	case SIM_EV_TSPLAT:   snd = g_scene.snd_tsplat;  break;   /* thrower splat-death */
+	case SIM_EV_EFALL:    snd = g_scene.snd_efall;   break;   /* catcher void-fall */
+	case SIM_EV_TFALL:    snd = g_scene.snd_tfall;   break;   /* thrower void-fall */
 	}
 	if (e->type == SIM_EV_ESTEP || e->type == SIM_EV_ETHROW || e->type == SIM_EV_ENEMYDIE
+	    || e->type == SIM_EV_ESPLAT || e->type == SIM_EV_TSPLAT
+	    || e->type == SIM_EV_EFALL || e->type == SIM_EV_TFALL
 	    || e->type == SIM_EV_OBSTACLE || e->type == SIM_EV_DESTRUCT
 	    || e->type == SIM_EV_REGEN) {
 		float vol, pan;

@@ -75,6 +75,10 @@ static void load_sounds(const char *b, const thm_theme *th)
 	g_scene.snd_regen    = load_theme_sound(b, th, "DestructRegen");     /* DestructField regenerate */
 	g_scene.snd_obstacle = load_theme_sound(b, th, "Obstacle");          /* 0x17 obstacle blown open */
 	g_scene.snd_ecaught  = load_theme_sound(b, th, "ExplosionCatcher");  /* enemy killed by a blast */
+	g_scene.snd_esplat   = load_theme_sound(b, th, "SplatCatcher");      /* catcher splat-death */
+	g_scene.snd_tsplat   = load_theme_sound(b, th, "SplatThrower");      /* thrower splat-death */
+	g_scene.snd_efall    = load_theme_sound(b, th, "FallCatcher");       /* catcher void-fall */
+	g_scene.snd_tfall    = load_theme_sound(b, th, "FallThrower");       /* thrower void-fall */
 	g_scene.snd_jumppad  = load_theme_sound(b, th, "MoveJumpPad");       /* NONE in some themes (silent) */
 	g_scene.snd_ethrow   = load_theme_sound(b, th, "MoveThrower");       /* distinct from MoveCatcher */
 	if (g_scene.snd_ethrow < 0) g_scene.snd_ethrow = g_scene.snd_emove;                     /* fall back to the catcher hop */

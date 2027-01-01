@@ -33,8 +33,12 @@ enum {
 	SIM_EV_ETHROW,     /* a thrower hopped (MoveThrower — distinct from the catcher's MoveCatcher) */
 	SIM_EV_DESTRUCT,   /* a DestructField (0x0d) collapsed into a hole (DestructStart) */
 	SIM_EV_REGEN,      /* a DestructField regenerated back to solid (DestructRegen) */
-	SIM_EV_TELEPORT,   /* the player used a teleporter (Teleporter sound) */
+	SIM_EV_TELEPORT,   /* an entity used a teleporter (Teleporter sound) */
 	SIM_EV_SWITCH,     /* a bridge switch was toggled (theme Switch.wav — not a pickup) */
+	SIM_EV_ESPLAT,     /* a catcher enemy splatted from a >2-block fall (SplatCatcher) */
+	SIM_EV_TSPLAT,     /* a thrower enemy splatted from a >2-block fall (SplatThrower) */
+	SIM_EV_EFALL,      /* a catcher enemy fell into the abyss (FallCatcher) */
+	SIM_EV_TFALL,      /* a thrower enemy fell into the abyss (FallThrower) */
 };
 
 typedef struct { unsigned char type; float x, y, z; } sim_event;
@@ -46,7 +50,8 @@ typedef struct { unsigned char type; float x, y, z; } sim_event;
  * on the draw_summary_screen (0x435420) decompile — every increment site is a
  * provisional one-liner until then. */
 typedef struct {
-	unsigned short jumps;          /* player cell hops ("jumping energy") */
+	unsigned short jumps;          /* player cell hops ("jumping energy", RE skippy+0xd8) */
+	float          play_time;      /* un-rewound alive play seconds (RE god+0x170a65) */
 	unsigned short crystals;       /* collected (pickup byte 1) */
 	unsigned short collected[16];  /* bonus pickups by pickup byte (5..13 used) */
 	unsigned short teleports;      /* player teleporter warps */
@@ -77,8 +82,9 @@ typedef struct {
 	bool    fall_fatal;    /* drop was >1 block -> death on landing (splat) */
 
 	float   glue_t;        /* seconds still stuck on a glue tile (can't move; glue anim) */
-	signed char buf_move;  /* one-deep input buffer (player): dir held during a hop, chained on
+	signed char buf_move;  /* one-deep hop buffer (player): dir held during a hop, chained on
 	                          arrival with the overshoot so held movement has no 1-frame gap; -1 none */
+	signed char buf_turn;  /* one-deep turn buffer (RE pad3b / FUN_0041fb50): -1 left, +1 right, 0 none */
 	bool    sliding;       /* mid ice-slide run (auto-steps; slide anim) */
 	bool    slide_ice;     /* slide kind: ice run (true) vs rutsche chute (false) — picks anim/SFX */
 	sim_dir slide_dir;     /* the ice-run direction = entry momentum (kept across the run) */
@@ -119,6 +125,8 @@ typedef struct {
 	float   fwd_x, fwd_y;  /* current facing unit vector (for the follow cam) */
 	int     home_x, home_y;/* spawn cell (enemy respawn) */
 	int     tele_lock_x, tele_lock_y;/* teleporter just warped ONTO (don't bounce back); per-entity so enemies teleport too */
+	unsigned char tele_state;        /* 0=idle, 1=charging (500ms), 2=arrival cooldown (500ms) (RE 0x438770) */
+	float   tele_t;                  /* seconds elapsed in current tele_state */
 } sim_player;             /* also used for enemy entities */
 
 #define SIM_MAX_ENEMIES  16
