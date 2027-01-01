@@ -153,8 +153,8 @@ static void handle_leaf(pstate *P, const stmt *s) {
         } else if (ieq(kw,"Speed") && s->n >= 2) {
             cpy(P->out->bonus_tex[THM_BONUS_SPEED], THM_PATH, s->w[1]);
         } else if (ieq(kw,"HUDTextColors") && s->n >= 2) {
-            P->out->hud_text_color[0] = (unsigned)strtoul(s->w[1], NULL, 16);
-            P->out->hud_text_color[1] = (unsigned)strtoul(s->n >= 3 ? s->w[2] : s->w[1], NULL, 16);
+            P->out->hud_text_color[0] = (unsigned)strtoul(s->w[1], NULL, 16) & 0xffffffu;
+            P->out->hud_text_color[1] = (unsigned)strtoul(s->n >= 3 ? s->w[2] : s->w[1], NULL, 16) & 0xffffffu;
         } else if ((kw[0] == 'M' || kw[0] == 'm') && s->n >= 3) {
             static const struct { const char *kw; int idx; } MC[] = {
                 { "MenuNewGameTextColors",           THM_MC_NEWGAME },
@@ -166,11 +166,27 @@ static void handle_leaf(pstate *P, const stmt *s) {
                 { "MenuLoadGameEntriesTextColors",   THM_MC_LOAD_ENTRIES },
                 { "MenuSaveGameEntriesTextColors",   THM_MC_SAVE_ENTRIES },
                 { "MenuHighscoresEntriesTextColors", THM_MC_HS_ENTRIES },
+                { "MenuOptionsControlTextColors",    THM_MC_OPT_CONTROL },
+                { "MenuOptionsVideoTextColors",      THM_MC_OPT_VIDEO },
+                { "MenuOptionsAudioTextColors",      THM_MC_OPT_AUDIO },
+                { "MenuControlEntriesTextColors",    THM_MC_CTRL_ENTRIES },
+                { "MenuControlCameraTextColors",     THM_MC_CTRL_CAMERA },
+                { "MenuVideoReflectionTextColors",   THM_MC_VID_REFLECTION },
+                { "MenuVideoShadowTextColors",       THM_MC_VID_SHADOW },
+                { "MenuVideoHighlightTextColors",    THM_MC_VID_HIGHLIGHT },
+                { "MenuVideoParticleTextColors",     THM_MC_VID_PARTICLE },
+                { "MenuAudio3DSoundTextColors",      THM_MC_AUD_3DSOUND },
+                { "MenuAudioSoundVolTextColors",     THM_MC_AUD_SOUNDVOL },
+                { "MenuAudioCDMusicTextColors",      THM_MC_AUD_CDMUSIC },
+                { "MenuAudioCDVolTextColors",        THM_MC_AUD_CDVOL },
+                { "MenuSummaryEntriesTextColors",    THM_MC_SUM_ENTRIES },
+                { "MenuSummaryNextTextColors",       THM_MC_SUM_NEXT },
+                { "MenuSummarySaveTextColors",       THM_MC_SUM_SAVE },
             };
             for (size_t i = 0; i < sizeof MC / sizeof MC[0]; i++)
                 if (ieq(kw, MC[i].kw)) {
-                    P->out->menu_color[MC[i].idx][0] = (unsigned)strtoul(s->w[1], NULL, 16);
-                    P->out->menu_color[MC[i].idx][1] = (unsigned)strtoul(s->w[2], NULL, 16);
+                    P->out->menu_color[MC[i].idx][0] = (unsigned)strtoul(s->w[1], NULL, 16) & 0xffffffu;
+                    P->out->menu_color[MC[i].idx][1] = (unsigned)strtoul(s->w[2], NULL, 16) & 0xffffffu;
                     break;
                 }
         } else if (ieq(kw,"SideHeight") && s->n >= 2) {

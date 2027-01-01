@@ -327,6 +327,7 @@ static void load_hud(const char *base, thm_theme *th)
 		g_scene.hud_radar = r_load_texture_rgba(im.rgba, im.width, im.height);
 		tga_free(&im);
 	}
+	memcpy(g_scene.th_hud_color, th->hud_text_color, sizeof g_scene.th_hud_color);
 	memcpy(g_scene.th_menu_color, th->menu_color, sizeof g_scene.th_menu_color);
 
 	/* SELECTOR.TGA: the boxing-glove pair flanking the selected menu row */

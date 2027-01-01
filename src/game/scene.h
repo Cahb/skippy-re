@@ -207,6 +207,7 @@ struct scene {
 	int          john_glide_n;
 	r_tex        bonus_tex[THM_BONUS_N]; /* bonus-timer ring icons (env Freeze..Speed) */
 	int          bonus_w[THM_BONUS_N], bonus_h[THM_BONUS_N];
+	unsigned     th_hud_color[2];            /* theme HUDTextColors (0 = unset) */
 	unsigned     th_menu_color[THM_MC_N][2]; /* theme Menu*TextColors (0 = unset) */
 	r_tex        menu_selector;          /* SELECTOR.TGA: the boxing-glove selection marker */
 	int          menu_selector_w, menu_selector_h;

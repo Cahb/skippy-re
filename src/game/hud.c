@@ -11,10 +11,12 @@
 #include <math.h>
 
 static void draw_gloves(const char *s, float cx, float y, float gh, float ps);   /* menu helpers (below) */
+static r_color mc(unsigned rgb, r_color fb);
 
 void hud_draw(int sw, int sh, float ps, int cur, int hp, float level_time, float t_accum)
 {
 	r_color white = { 245, 245, 250, 255 };
+	r_color hud_c = mc(g_scene.th_hud_color[0], white);
 	float lp = 256.0f * ps;              /* corner panel drawn size */
 
 	/* corner leaf panels (icons + Уровень:/Жизненная сила labels baked in).
@@ -33,11 +35,11 @@ void hud_draw(int sw, int sh, float ps, int cur, int hp, float level_time, float
 	{
 		char s[16];
 		snprintf(s, sizeof s, "%d/%u", sim.p.crystals, lvl.crystals_needed);
-		font2_text(g_scene.font2_tex, s, 56 * ps, 8 * ps, 26 * ps, white, 0);       /* crystals x/y */
+		font2_text(g_scene.font2_tex, s, 56 * ps, 8 * ps, 26 * ps, hud_c, 0);       /* crystals x/y */
 		snprintf(s, sizeof s, "x%d", sim.inv[PU_BOMBS]);
-		font2_text(g_scene.font2_tex, s, 68 * ps, 82 * ps, 24 * ps, white, 0);      /* bombs */
+		font2_text(g_scene.font2_tex, s, 68 * ps, 82 * ps, 24 * ps, hud_c, 0);      /* bombs */
 		snprintf(s, sizeof s, "x%d", sim.inv[PU_PARAGLIDE]);
-		font2_text(g_scene.font2_tex, s, 148 * ps, 40 * ps, 24 * ps, white, 0);     /* paraglide */
+		font2_text(g_scene.font2_tex, s, 148 * ps, 40 * ps, 24 * ps, hud_c, 0);     /* paraglide */
 	}
 
 	/* central countdown timer MM:SS.t (reddens + pulses under 10s) */
@@ -48,7 +50,7 @@ void hud_draw(int sw, int sh, float ps, int cur, int hp, float level_time, float
 		char t[40];
 		snprintf(t, sizeof t, "%02d:%02d.%d",
 		         (int)rem / 60, (int)rem % 60, (int)(rem * 10) % 10);
-		r_color tc = white;
+		r_color tc = hud_c;
 		if (rem <= 10.0f) {
 			tc = (r_color){ 235, 70, 60, 255 };
 			if (fmodf(t_accum, 0.6f) < 0.3f)
@@ -62,9 +64,9 @@ void hud_draw(int sw, int sh, float ps, int cur, int hp, float level_time, float
 	{
 		char n[16];
 		snprintf(n, sizeof n, "x%d", hp);
-		font2_text(g_scene.font2_tex, n, rdx + 120 * ps, rdy + 133 * ps, 24 * ps, white, 0);   /* lives */
+		font2_text(g_scene.font2_tex, n, rdx + 120 * ps, rdy + 133 * ps, 24 * ps, hud_c, 0);   /* lives */
 		snprintf(n, sizeof n, "%d", cur + 1);
-		font2_text(g_scene.font2_tex, n, rdx + 214 * ps, rdy + 168 * ps, 24 * ps, white, 0);   /* level */
+		font2_text(g_scene.font2_tex, n, rdx + 214 * ps, rdy + 168 * ps, 24 * ps, hud_c, 0);   /* level */
 	}
 
 	/* active bonus/debuff timers: the theme's ring icons + remaining seconds, a
@@ -92,7 +94,7 @@ void hud_draw(int sw, int sh, float ps, int cur, int hp, float level_time, float
 			char b[8];
 			snprintf(b, sizeof b, "%d", (int)ceilf(tleft));
 			font2_text(g_scene.font2_tex, b, bx - 6.0f * ps, by + bs * 0.28f,
-			           22 * ps, white, 1);           /* seconds, right-aligned at the icon */
+			           22 * ps, hud_c, 1);           /* seconds, right-aligned at the icon */
 			by += bs + 6.0f * ps;
 		}
 	}
@@ -148,7 +150,8 @@ void hud_draw_status(int sw, int sh, bool dying, float death_t,
 	 * summary screen: label, count x mult = points, level + running totals). */
 	if (level_done && done_t > 0.4f) {
 		float ps = sh / 720.0f;
-		r_color grn = { 120, 235, 190, 255 };
+		r_color grn = mc(g_scene.th_menu_color[THM_MC_SUM_ENTRIES][0],
+		                 (r_color){ 120, 235, 190, 255 });
 		r_draw_rect(0, 0, (float)sw, (float)sh, (r_color){ 0, 0, 0, 120 });
 		const char *ttl = final_level ? "GAME COMPLETED"
 		                : (lvl.is_bonus ? "BONUS CLEARED" : "LEVEL COMPLETED");
@@ -180,18 +183,22 @@ void hud_draw_status(int sw, int sh, bool dying, float death_t,
 				"Next",
 				"Save",
 			};
+			static const int OPT_MC[2] = { THM_MC_SUM_NEXT, THM_MC_SUM_SAVE };
 			float gh = 28 * ps;
 			if (final_level) {
 				float y = sh * 0.82f;
-				r_color c = (r_color){ 255, 210, 90, 255 };
+				r_color c = mc(g_scene.th_menu_color[THM_MC_SUM_NEXT][1],
+				               (r_color){ 255, 210, 90, 255 });
 				font2_text_wave(g_scene.font2_tex, "Continue", sw * 0.5f, y, gh, c, 2,
 				                t, y * 0.05f);
 				draw_gloves("Continue", sw * 0.5f, y, gh, ps);
 			} else {
 				for (int i = 0; i < 2; i++) {
 					float y = sh * (0.80f + 0.065f * i);
-					r_color c = i == comp_sel ? (r_color){ 255, 210, 90, 255 }
-					                          : (r_color){ 235, 235, 240, 255 };
+					const unsigned *sc = g_scene.th_menu_color[OPT_MC[i]];
+					r_color c = i == comp_sel
+					            ? mc(sc[1], (r_color){ 255, 210, 90, 255 })
+					            : mc(sc[0], (r_color){ 235, 235, 240, 255 });
 					font2_text_wave(g_scene.font2_tex, OPT[i], sw * 0.5f, y, gh, c, 2,
 					                t, y * 0.05f);
 					if (i == comp_sel)
@@ -297,32 +304,45 @@ void hud_draw_menu(int sw, int sh, float ps, const struct menu *m, float t)
 			menu_row(menu_main_label(i), cx, gy + gh * 1.8f + i * step, gh,
 			         g_scene.th_menu_color[THM_MC_NEWGAME + i], m->sel == i, 2, t, ps);
 		break;
-	case MS_PAUSE:
+	case MS_PAUSE: {
+		static const int PAUSE_MC[MENU_PAUSE_N] = {
+			THM_MC_NEWGAME, THM_MC_SUM_SAVE, THM_MC_LOADGAME,
+			THM_MC_OPTIONS, THM_MC_CREDITS,  THM_MC_QUIT,
+		};
 		font2_text_wave(g_scene.font2_tex, "Paused", cx, gy, gh * 1.3f,
 		                (r_color){ 255, 210, 90, 255 }, 2, t, 0.0f);
 		for (int i = 0; i < MENU_PAUSE_N; i++)
-			menu_row(menu_pause_label(i), cx, gy + gh * 1.8f + i * step, gh, NULL,
-			         m->sel == i, 2, t, ps);
+			menu_row(menu_pause_label(i), cx, gy + gh * 1.8f + i * step, gh,
+			         g_scene.th_menu_color[PAUSE_MC[i]], m->sel == i, 2, t, ps);
 		break;
-	case MS_OPTIONS:
-		font2_text(g_scene.font2_tex, "\xCE\xEF\xF6\xE8\xE8" /* Опции */, cx, gy, gh * 1.3f,
+	}
+	case MS_OPTIONS: {
+		static const int OPT_MC[MENU_OPT_N] = {
+			THM_MC_AUD_SOUNDVOL, THM_MC_AUD_CDVOL, THM_MC_AUD_3DSOUND,
+			THM_MC_AUD_CDMUSIC,  THM_MC_OPT_CONTROL, THM_MC_OPTIONS,
+		};
+		font2_text(g_scene.font2_tex, "Options", cx, gy, gh * 1.3f,
 		           (r_color){ 255, 210, 90, 255 }, 2);
 		for (int i = 0; i < MENU_OPT_N; i++) {
 			float y = gy + gh * 1.8f + i * step;
-			menu_row(menu_opt_label(i), cx - 12 * ps, y, gh, NULL, m->sel == i, 1, t, ps);
+			const unsigned *oc = g_scene.th_menu_color[OPT_MC[i]];
+			menu_row(menu_opt_label(i), cx - 12 * ps, y, gh, oc, m->sel == i, 1, t, ps);
 			if (i <= 2) {
 				int v = i == 0 ? g_opts.master : i == 1 ? g_opts.music : g_opts.sfx;
 				snprintf(b, sizeof b, "< %2d >", v);
-				menu_row(b, cx + 16 * ps, y, gh, NULL, m->sel == i, 0, t, ps);
+				menu_row(b, cx + 16 * ps, y, gh, oc, m->sel == i, 0, t, ps);
 			} else if (i == 3) {
 				menu_row(g_opts.music_on ? "on" : "off",
-				         cx + 16 * ps, y, gh, NULL, m->sel == i, 0, t, ps);
+				         cx + 16 * ps, y, gh, oc, m->sel == i, 0, t, ps);
 			}
 		}
 		/* the rows aren't centred strings, so span the gloves across the column */
 		draw_gloves_span(cx, 190.0f * ps, gy + gh * 1.8f + m->sel * step, gh, ps);
 		break;
+	}
 	case MS_CONTROLS: {
+		const unsigned *cc = g_scene.th_menu_color[THM_MC_CTRL_ENTRIES];
+		const unsigned *bc = g_scene.th_menu_color[THM_MC_OPT_CONTROL];
 		float cgh = 17.0f * ps, cstep = 20.5f * ps;
 		float cy0 = sh * 0.5f - pw * 0.42f;
 		font2_text(g_scene.font2_tex, "Controls", cx, cy0, gh * 1.05f,
@@ -331,14 +351,14 @@ void hud_draw_menu(int sw, int sh, float ps, const struct menu *m, float t)
 		for (int i = 0; i < ACT_COUNT; i++) {
 			float y = y0 + i * cstep;
 			bool hot = (m->sel == i);
-			menu_row(options_action_label(i), cx - 10 * ps, y, cgh, NULL, hot, 1, t, ps);
+			menu_row(options_action_label(i), cx - 10 * ps, y, cgh, cc, hot, 1, t, ps);
 			const char *kn = (hot && m->rebinding) ? "[ press key ]"
 			                                       : options_key_name(g_opts.keys[i]);
-			menu_row(kn, cx + 14 * ps, y, cgh, NULL, hot, 0, t, ps);
+			menu_row(kn, cx + 14 * ps, y, cgh, cc, hot, 0, t, ps);
 		}
-		menu_row("Reset Defaults", cx, y0 + ACT_COUNT * cstep + 4 * ps, cgh, NULL,
+		menu_row("Reset Defaults", cx, y0 + ACT_COUNT * cstep + 4 * ps, cgh, bc,
 		         m->sel == ACT_COUNT, 2, t, ps);
-		menu_row("Back", cx, y0 + (ACT_COUNT + 1) * cstep + 6 * ps, cgh, NULL,
+		menu_row("Back", cx, y0 + (ACT_COUNT + 1) * cstep + 6 * ps, cgh, bc,
 		         m->sel == ACT_COUNT + 1, 2, t, ps);
 		if (m->sel < ACT_COUNT)
 			draw_gloves_span(cx, 185.0f * ps, y0 + m->sel * cstep, cgh, ps);
@@ -348,6 +368,8 @@ void hud_draw_menu(int sw, int sh, float ps, const struct menu *m, float t)
 	case MS_SAVE: {
 		const unsigned *ec = g_scene.th_menu_color[m->scr == MS_LOAD ? THM_MC_LOAD_ENTRIES
 		                                                             : THM_MC_SAVE_ENTRIES];
+		const unsigned *bc = g_scene.th_menu_color[m->scr == MS_LOAD ? THM_MC_LOADGAME
+		                                                             : THM_MC_SUM_SAVE];
 		font2_text(g_scene.font2_tex,
 		           m->scr == MS_LOAD ? "Load" : "Save",
 		           cx, gy, gh * 1.3f, (r_color){ 255, 210, 90, 255 }, 2);
@@ -362,7 +384,7 @@ void hud_draw_menu(int sw, int sh, float ps, const struct menu *m, float t)
 			         m->sel == i, 2, t, ps);
 		}
 		menu_row("Back", cx,
-		         gy + gh * 1.8f + SAV_SLOTS * (step * 0.85f), gh, NULL,
+		         gy + gh * 1.8f + SAV_SLOTS * (step * 0.85f), gh, bc,
 		         m->sel == SAV_SLOTS, 2, t, ps);
 		break;
 	}
@@ -386,7 +408,7 @@ void hud_draw_menu(int sw, int sh, float ps, const struct menu *m, float t)
 		break;
 	case MS_NAME_ENTRY:
 		font2_text(g_scene.font2_tex,
-		           "New record!",
+		           m->name_for == NE_SAVE ? "Save slot name:" : "New record!",
 		           cx, gy + gh, gh * 1.3f, (r_color){ 255, 210, 90, 255 }, 2);
 		snprintf(b, sizeof b, "%s_", m->edit);
 		font2_text(g_scene.font2_tex, b, cx, gy + gh * 3.4f, gh * 1.1f, white, 2);
