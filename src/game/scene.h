@@ -12,6 +12,7 @@
 #include "formats/leo.h"
 #include "formats/ani.h"
 #include "formats/par.h"
+#include "game/camera.h"        /* struct cam_obb */
 #include "sim/sim.h"
 
 /* one loaded sub-mesh ready to draw */
@@ -216,6 +217,9 @@ struct scene {
 	r_vec3       leo_amb_pos[LEO_MAX_SOUNDS];
 	int          leo_amb_n;
 	leo_scene    leo;                    /* extra 3D objects */
+	/* static .leo Model OBBs for camera occlusion avoidance (RE FUN_00423240). */
+	struct cam_obb leo_obbs[LEO_MAX_OBJECTS];
+	int          leo_obb_n;
 	/* per-.leo-object animation: an all-frames mesh (r_upload_anim) + the loop clip, for
 	 * props with an "ANI <path>" (butterflies flap, castle flags wave, fish/ray swim).
 	 * leo_amesh[i] < 0 = static (drawn via mesh_cached frame 0). */

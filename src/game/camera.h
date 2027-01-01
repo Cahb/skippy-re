@@ -44,12 +44,25 @@ r_camera freecam_view(const freecam *fc, float fovy);
 /* advance one frame of free-look input (move/look/dolly), dt seconds. */
 void     freecam_update(freecam *fc, float dt);
 
+/* oriented bounding box of a static .leo 3D decoration for camera occlusion
+ * (RE build_orbit_camera_view 0x404470 -> FUN_00423240 -> FUN_00422b90). */
+struct cam_obb {
+	r_vec3 pos;        /* world centre-base (x, y, z) */
+	r_vec3 bmin, bmax; /* local model-space frame-0 bbox */
+	float  yaw_rad;    /* Z rotation (rad) */
+};
+
+/* test whether world-space segment a..b intersects an oriented bounding box. */
+bool     cam_seg_hits_obb(r_vec3 a, r_vec3 b, const struct cam_obb *obb);
+
 /* Third-person boom/follow camera: eases facing (*cam_fx,*cam_fy) toward John's
- * facing and the boom pitch (*cam_pitch) toward overhead when a wall occludes the
- * eye. Skips those eases while freecam is active or John is dying, but always
- * returns the framed camera from the current state. jw = John's world pos. */
+ * facing and the boom pitch (*cam_pitch) toward overhead when terrain or a static
+ * .leo 3D decoration OBB occludes the eye. Skips those eases while freecam is
+ * active or John is dying, but always returns the framed camera from the current
+ * state. jw = John's world pos; obbs/num_obbs may be NULL/0. */
 r_camera follow_cam(const jjm_level *l, r_vec3 jw, float fwd_x, float fwd_y,
-                    struct cam_smooth *cs, float dt, bool freecam_active, bool dying);
+                    struct cam_smooth *cs, float dt, bool freecam_active, bool dying,
+                    const struct cam_obb *obbs, int num_obbs);
 
 /* Death camera: frozen ~60deg overview latched on the death cell, azimuth held at
  * the death-time facing a0 — the angel rises out of a static frame. */

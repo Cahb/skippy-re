@@ -526,7 +526,8 @@ static r_camera build_view(struct game *g, float dt)
 {
 	r_vec3 jw = player_world_pos(g);
 	r_camera follow = follow_cam(&lvl, jw, sim.p.fwd_x, sim.p.fwd_y,
-	                             &g->boom, dt, g->fc.active, g->mode == GM_DEATH);
+	                             &g->boom, dt, g->fc.active, g->mode == GM_DEATH,
+	                             g_scene.leo_obbs, g_scene.leo_obb_n);
 	if (r_key_pressed(R_KEY_F1)) {
 		g->fc.active = !g->fc.active;
 		if (g->fc.active)

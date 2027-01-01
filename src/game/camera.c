@@ -111,9 +111,42 @@ void cam_control_update(struct cam_smooth *cs, float dt,
 	cs->overview = overview;
 }
 
+bool cam_seg_hits_obb(r_vec3 a, r_vec3 b, const struct cam_obb *obb)
+{
+	/* transform segment endpoints into the OBB's local space (inverse Z-yaw). */
+	float c = cosf(obb->yaw_rad), s = sinf(obb->yaw_rad);
+	float ax = a.x - obb->pos.x, ay = a.y - obb->pos.y, az = a.z - obb->pos.z;
+	float bx = b.x - obb->pos.x, by = b.y - obb->pos.y, bz = b.z - obb->pos.z;
+	float p0[3] = {  ax * c + ay * s, -ax * s + ay * c, az };
+	float p1[3] = {  bx * c + by * s, -bx * s + by * c, bz };
+	float mn[3] = { obb->bmin.x, obb->bmin.y, obb->bmin.z };
+	float mx[3] = { obb->bmax.x, obb->bmax.y, obb->bmax.z };
+
+	/* Kay-Kajiya slab intersection for t in [0, 1] (equivalent to 6-axis SAT). */
+	float tmin = 0.0f, tmax = 1.0f;
+	for (int k = 0; k < 3; k++) {
+		float d = p1[k] - p0[k];
+		if (fabsf(d) < 1e-8f) {
+			if (p0[k] < mn[k] || p0[k] > mx[k])
+				return false;
+			continue;
+		}
+		float inv = 1.0f / d;
+		float t0 = (mn[k] - p0[k]) * inv;
+		float t1 = (mx[k] - p0[k]) * inv;
+		if (t0 > t1) { float tmp = t0; t0 = t1; t1 = tmp; }
+		if (t0 > tmin) tmin = t0;
+		if (t1 < tmax) tmax = t1;
+		if (tmin > tmax)
+			return false;
+	}
+	return true;
+}
+
 /* third-person boom/follow camera (occlusion-aware + zoom/overview/orbit). */
 r_camera follow_cam(const jjm_level *l, r_vec3 jw, float fwd_x, float fwd_y,
-                    struct cam_smooth *cs, float dt, bool freecam_active, bool dying)
+                    struct cam_smooth *cs, float dt, bool freecam_active, bool dying,
+                    const struct cam_obb *obbs, int num_obbs)
 {
 	if (cs->dist_user < CAM_DIST_MIN) cs->dist_user = CAM_DIST_DEF;
 	if (cs->dist < CAM_DIST_MIN)      cs->dist = cs->dist_user;
@@ -164,6 +197,12 @@ r_camera follow_cam(const jjm_level *l, r_vec3 jw, float fwd_x, float fwd_y,
 					continue;
 				if (sz < (float)l->tiles[cxx][cyy].z_pos - 0.05f)
 					blocked = true;   /* sample is inside a solid slab */
+			}
+			/* RE build_orbit_camera_view -> FUN_00423240: also test static .leo
+			 * 3D decoration OBBs (e.g., beehives, pillars, walls). */
+			for (int i = 0; i < num_obbs && !blocked; i++) {
+				if (cam_seg_hits_obb(piv, de, &obbs[i]))
+					blocked = true;
 			}
 		}
 		float base_want = cs->overview && cs->user_pitch < 1.134f ? 1.134f : cs->user_pitch;

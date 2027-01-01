@@ -782,9 +782,28 @@ static void load_leo_props(const char *base)
 	if (asset_resolve(base, rel, p, sizeof p))
 		leo_load(p, &g_scene.leo);
 	/* .leo anim-mesh cache was cleared by assets_reset_caches() at scene start */
+	g_scene.leo_obb_n = 0;
 	for (int i = 0; i < g_scene.leo.num; i++) {
-		mesh_cached(base, g_scene.leo.objs[i].model);
-		tex_cached(base, g_scene.leo.objs[i].tex);
+		const leo_object *o = &g_scene.leo.objs[i];
+		mesh_cached(base, o->model);
+		tex_cached(base, o->tex);
+		/* static opaque .leo Models (skipping spline movers, redundant platte floor
+		 * slabs, and cutout alpha props like butterflies/fish) become camera OBB
+		 * occluders (RE FUN_00423240 / FUN_00422b90). */
+		bool is_alpha = strcasecmp(o->src, "srcalpha") == 0
+		             || strcasecmp(o->src, "invsrcalpha") == 0;
+		if (o->spline_n == 0 && !is_alpha && !strstr(o->model, "platte.mdl")
+		    && g_scene.leo_obb_n < LEO_MAX_OBJECTS) {
+			r_vec3 bmn, bmx;
+			if (mesh_bbox(o->model, &bmn, &bmx)) {
+				g_scene.leo_obbs[g_scene.leo_obb_n++] = (struct cam_obb){
+					.pos     = { o->pos[1] + 0.5f, o->pos[0] + 0.5f, o->pos[2] },
+					.bmin    = bmn,
+					.bmax    = bmx,
+					.yaw_rad = o->rot[2],
+				};
+			}
+		}
 		/* animated prop: upload all mesh frames + pick the loop clip from its .ani */
 		g_scene.leo_amesh[i] = -1;
 		if (g_scene.leo.objs[i].ani[0]) {
