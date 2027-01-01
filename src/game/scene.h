@@ -75,6 +75,7 @@ struct obj_render {
 	 * flare). Drawn in the additive pass. */
 	struct { r_tex tex; float size; r_vec3 pos; } bb[THM_MAX_MESHES];
 	int          nbb;
+	bool         noshadow;           /* every Model sub-mesh marked NoShadow in .thm */
 };
 
 /* one placed .par emitter: a decoded system + its sprite, an anchor, and a
@@ -112,6 +113,9 @@ struct field_stack { int n; struct field_layer l[6]; };
 struct scene {
 	r_tex        sky[6];                 /* skybox faces */
 	r_tex        tex_plate, tex_side, tex_exit;
+	r_tex        tex_shadow;             /* Textures\shadow.tga (or radial fallback) for blob shadows */
+	bool         john_noshadow, catcher_noshadow, thrower_noshadow;
+	bool         crystal_noshadow, bomb_noshadow;
 	bool         side_alpha;             /* Side is a theme-Alpha full-image cutout (Water SIDE64 vine curtain) */
 	float        thk;                    /* platform thickness (theme SideHeight) */
 	/* generic .thm Field-layer stacks (per tile type + the mover top panes): the

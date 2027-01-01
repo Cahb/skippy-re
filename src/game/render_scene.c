@@ -4,6 +4,7 @@
 #include "game/scene.h"
 #include "game/assets.h"
 #include "game/fx.h"
+#include "game/options.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -797,8 +798,138 @@ static void draw_pick_highlight(const struct render_frame *rf, struct picker *pi
 	}
 }
 
+/* supporting floor height directly beneath (wx,wy) at or below ent_z+0.15;
+ * false over empty void / collapsed holes so shadows never float in mid-air. */
+static bool shadow_floor_z(float wx, float wy, float ent_z, float *out_z)
+{
+	bool found = false;
+	float best = -1e9f;
+	for (int i = 0; i < sim.num_platforms; i++) {
+		const sim_platform *pl = &sim.platforms[i];
+		float px = pl->hx + 0.5f + pl->dx * pl->t;
+		float py = pl->hy + 0.5f + pl->dy * pl->t;
+		float pz = (float)pl->hz;
+		if (fabsf(wx - px) <= 0.55f && fabsf(wy - py) <= 0.55f
+		    && pz <= ent_z + 0.15f && pz > best) {
+			best = pz;
+			found = true;
+		}
+	}
+	for (int i = 0; i < sim.num_elevators; i++) {
+		const sim_elevator *e = &sim.elevators[i];
+		if (fabsf(wx - (e->cx + 0.5f)) <= 0.55f && fabsf(wy - (e->cy + 0.5f)) <= 0.55f
+		    && e->z <= ent_z + 0.15f && e->z > best) {
+			best = e->z;
+			found = true;
+		}
+	}
+	int cx = (int)floorf(wx), cy = (int)floorf(wy);
+	if (cx >= 0 && cy >= 0 && cx < lvl.dim_x && cy < lvl.dim_y) {
+		if (sim.plank_z[cx][cy] >= 0) {
+			float pz = (float)sim.plank_z[cx][cy];
+			if (pz <= ent_z + 0.15f && pz > best) { best = pz; found = true; }
+		}
+		const jjm_tile *t = &lvl.tiles[cx][cy];
+		if (t->type != TT_VOID && t->type != TT_ELEVATOR
+		    && t->type != TT_MOVER_X && t->type != TT_MOVER_Y
+		    && t->type != TT_BRIDGE_X && t->type != TT_BRIDGE_Y
+		    && !(t->type == TT_DESTRUCT && sim.destruct_open[cx][cy])) {
+			float tz = (float)t->z_pos;
+			if (t->type >= TT_STAIR_LO && t->type <= TT_STAIR_HI)
+				tz += 0.5f;
+			if (tz <= ent_z + 0.15f && tz > best) { best = tz; found = true; }
+		}
+	}
+	if (found)
+		*out_z = best;
+	return found;
+}
+
+static void draw_shadow_blob(float wx, float wy, float ent_z, float base_half, float max_alpha)
+{
+	float fz;
+	if (!shadow_floor_z(wx, wy, ent_z, &fz))
+		return;
+	float dh = ent_z - fz;
+	if (dh < 0.0f) dh = 0.0f;
+	if (dh > 4.2f)
+		return;
+	float sc = 1.0f - dh * 0.14f;
+	if (sc < 0.35f) sc = 0.35f;
+	float af = 1.0f - dh / 4.5f;
+	unsigned char a = (unsigned char)(max_alpha * af);
+	if (a < 8)
+		return;
+	/* RE draw_shadows 0x43b790: z offset +0.02f above supporting floor */
+	r_draw_quad_flat(g_scene.tex_shadow, wx, wy, fz + 0.02f, base_half * sc,
+	                 (r_color){ 255, 255, 255, a }, 0);
+}
+
+/* Ground blob shadows (RE main_render_func 0x4286a0 -> draw_shadows 0x43b790):
+ *  - g_opts.shadows == 0: off
+ *  - g_opts.shadows >= 1: John (alive), live enemies (catchers/throwers), bombs
+ *  - g_opts.shadows >= 2: crystals, bonus pickups, surprise boxes
+ * Honors per-object .thm NoShadow flags. Drawn with depth-write off in R_BLEND_ALPHA. */
+static void draw_shadows(const struct render_frame *rf)
+{
+	if (g_opts.shadows <= 0 || g_scene.tex_shadow < 0)
+		return;
+	r_depth_write(0);
+
+	if (!rf->dying && !g_scene.john_noshadow)
+		draw_shadow_blob(rf->jw.x, rf->jw.y, rf->jw.z, 0.42f, 165.0f);
+
+	for (int i = 0; i < sim.num_enemies; i++) {
+		const sim_player *e = &sim.enemies[i];
+		if (e->removed || e->dying_t > 0.0f)
+			continue;
+		if (e->is_thrower) {
+			if (!g_scene.thrower_noshadow)
+				draw_shadow_blob(e->rx, e->ry, e->rz + g_scene.thrower_off_z, 0.44f, 160.0f);
+		} else if (!g_scene.catcher_noshadow) {
+			draw_shadow_blob(e->rx, e->ry, e->rz, 0.40f, 160.0f);
+		}
+	}
+
+	if (!g_scene.bomb_noshadow)
+		for (int i = 0; i < sim.num_bombs; i++) {
+			const sim_bomb *b = &sim.bombs[i];
+			if (b->fuse < 2.0f)
+				draw_shadow_blob(b->rx, b->ry, b->rz, 0.30f, 145.0f);
+		}
+
+	if (g_opts.shadows >= 2) {
+		for (int x = 0; x < lvl.dim_x; x++)
+			for (int y = 0; y < lvl.dim_y; y++) {
+				unsigned char pk = sim_pickup_at(&sim, x, y);
+				if (!pk || pk == PU_CATCHER || pk == PU_THROWER || pk == PU_FACTORY)
+					continue;
+				float h = (float)lvl.tiles[x][y].z_pos;
+				if (pk == PU_CRYSTAL) {
+					if (g_scene.crystal_mesh >= 0 && !g_scene.crystal_noshadow) {
+						float yaw, bob, sc;
+						mesh_anim_eval(&g_scene.crystal_anim, rf->t,
+						               tile_seed(x, y), &yaw, &bob, &sc);
+						draw_shadow_blob(x + 0.5f, y + 0.5f, h + 0.25f + bob, 0.28f, 125.0f);
+					}
+				} else if (pk >= 5 && pk < 16 && g_scene.pickup_obj[pk].n > 0) {
+					if (!g_scene.pickup_obj[pk].noshadow)
+						draw_shadow_blob(x + 0.5f, y + 0.5f, h + 0.35f, 0.30f, 125.0f);
+				} else if (pk == PU_SURPRISE && g_scene.surprise_obj.n > 0) {
+					if (!g_scene.surprise_obj.noshadow)
+						draw_shadow_blob(x + 0.5f, y + 0.5f, h + 0.35f, 0.32f, 130.0f);
+				}
+			}
+	}
+
+	r_flush();
+	r_depth_write(1);
+}
+
 static void draw_transparent(const char *base, const struct render_frame *rf)
 {
+	/* Ground blob shadows first (sit cleanly under transparent overlays & gems). */
+	draw_shadows(rf);
 	/* Glue tiles. Two theme flavours (matching the .thm Glue object):
 	 *  - web themes (Castle): a static web mesh is the *InActive* texture, so it
 	 *    appears once the pad is SPENT ("sticks blocking the glue").

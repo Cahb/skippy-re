@@ -179,6 +179,43 @@ static void load_tiles(const char *base, thm_theme *th)
 	g_scene.tex_exit  = load_tex_rel(base, exit_rel);
 	g_scene.thk = (th->side_height > 0.0f) ? th->side_height : 0.1875f;
 
+	/* Ground blob shadow texture (RE scene_init_load_assets 0x426000: Textures\shadow.tga).
+	 * Honor real 32-bpp alpha; for 24-bpp shadow maps, convert dark-on-white or bright-on-black
+	 * luminance into a black alpha mask; synthesize a soft 32x32 radial blob if absent. */
+	g_scene.tex_shadow = -1;
+	{
+		char sp[1024];
+		tga_image simg;
+		if (asset_resolve(base, "Textures\\shadow.tga", sp, sizeof sp) && tga_load(sp, &simg)) {
+			if (!simg.has_alpha && simg.width > 0 && simg.height > 0) {
+				int corner = (simg.rgba[0] + simg.rgba[1] + simg.rgba[2]) / 3;
+				bool white_bg = (corner > 128);
+				int n = simg.width * simg.height;
+				for (int i = 0; i < n; i++) {
+					int lum = (simg.rgba[i*4] + simg.rgba[i*4+1] + simg.rgba[i*4+2]) / 3;
+					int a = white_bg ? (255 - lum) : lum;
+					simg.rgba[i*4] = simg.rgba[i*4+1] = simg.rgba[i*4+2] = 0;
+					simg.rgba[i*4+3] = (uint8_t)a;
+				}
+			}
+			g_scene.tex_shadow = r_load_texture_rgba(simg.rgba, simg.width, simg.height);
+			tga_free(&simg);
+		} else {
+			uint8_t blob[32 * 32 * 4];
+			for (int y = 0; y < 32; y++)
+				for (int x = 0; x < 32; x++) {
+					float u = ((float)x + 0.5f) / 16.0f - 1.0f;
+					float v = ((float)y + 0.5f) / 16.0f - 1.0f;
+					float r2 = u * u + v * v;
+					float f = r2 < 1.0f ? (1.0f - r2) * (1.0f - r2) : 0.0f;
+					int k = (y * 32 + x) * 4;
+					blob[k] = blob[k + 1] = blob[k + 2] = 0;
+					blob[k + 3] = (uint8_t)(f * 200.0f);
+				}
+			g_scene.tex_shadow = r_load_texture_rgba(blob, 32, 32);
+		}
+	}
+
 	/* generic Field-layer stacks. Every special tile top is the theme's OWN
 	 * ordered texture stack, resolved once here and drawn per-layer across the
 	 * three passes (opaque slab / alpha overlays / additive glows) by
@@ -394,10 +431,13 @@ static void load_obj(const char *base, const thm_object *ob, struct obj_render *
 	tga_image im;
 	o->n = 0;
 	o->nbb = 0;
+	o->noshadow = true;
 	for (int mi = 0; mi < ob->num_meshes && o->n < THM_MAX_MESHES; mi++) {
 		const thm_mesh *tm = &ob->meshes[mi];
 		if (!tm->mesh[0])
 			continue;                          /* Field (engine quad), not a .mdl */
+		if (tm->num_tex == 0 || !tm->tex[0].noshadow)
+			o->noshadow = false;
 		mdl_model mdl;
 		if (!(asset_resolve(base, tm->mesh, p, sizeof p) && mdl_load(p, &mdl)))
 			continue;
@@ -473,6 +513,7 @@ static void load_crystal_obj(const char *base, thm_theme *th)
 
 	g_scene.crystal_mesh = -1;
 	g_scene.crystal_tex = -1;
+	g_scene.crystal_noshadow = false;
 	g_scene.crystal_anim = (struct mesh_anim){ 0 };
 	for (int o = 0; o < th->num_objects; o++) {
 		if (th->objects[o].slot != THM_SLOT_CRYSTAL)
@@ -482,6 +523,7 @@ static void load_crystal_obj(const char *base, thm_theme *th)
 			thm_mesh *tm = &ob->meshes[mi];
 			if (!tm->mesh[0])
 				continue;
+			g_scene.crystal_noshadow = (tm->num_tex > 0 && tm->tex[0].noshadow);
 			g_scene.crystal_anim = mesh_anim_of(tm);   /* gem spin/bob from the theme */
 			mdl_model mdl;
 			if (asset_resolve(base, tm->mesh, p, sizeof p) && mdl_load(p, &mdl)) {
@@ -631,6 +673,7 @@ static void load_catcher(const char *base, thm_theme *th)
 
 	g_scene.catcher_mesh = -1;
 	g_scene.catcher_tex = -1;
+	g_scene.catcher_noshadow = false;
 	g_scene.catcher_frames = 1;
 	memset(&g_scene.catcher_anim, 0, sizeof g_scene.catcher_anim);
 	for (int o = 0; o < th->num_objects; o++) {
@@ -651,6 +694,8 @@ static void load_catcher(const char *base, thm_theme *th)
 			for (int ti = 0; ti < tm->num_tex; ti++)
 				if (tm->tex[ti].condition == THM_COND_NONE
 				    || tm->tex[ti].condition == THM_COND_ALIVE) { ci = ti; break; }
+			if (ci >= 0)
+				g_scene.catcher_noshadow = tm->tex[ci].noshadow;
 			if (ci >= 0 && tm->tex[ci].tga[0] && asset_resolve(base, tm->tex[ci].tga, p, sizeof p) && tga_load(p, &im)) {
 				g_scene.catcher_tex = r_load_texture_rgba(im.rgba, im.width, im.height);
 				tga_free(&im);
@@ -671,6 +716,7 @@ static void load_thrower(const char *base, thm_theme *th)
 	tga_image im;
 
 	g_scene.thrower_nmesh = 0;
+	g_scene.thrower_noshadow = true;
 	g_scene.thrower_frames = 1;
 	g_scene.thrower_off_z = 0.0f;
 	memset(&g_scene.thrower_anim, 0, sizeof g_scene.thrower_anim);
@@ -685,6 +731,8 @@ static void load_thrower(const char *base, thm_theme *th)
 			thm_mesh *tm = &ob->meshes[mi];
 			if (!tm->mesh[0])
 				continue;
+			if (tm->num_tex == 0 || !tm->tex[0].noshadow)
+				g_scene.thrower_noshadow = false;
 			mdl_model mdl;
 			r_mesh m = -1;
 			if (asset_resolve(base, tm->mesh, p, sizeof p) && mdl_load(p, &mdl)) {
@@ -737,6 +785,13 @@ static void load_bomb(const char *base, thm_theme *th)
 	tga_image im;
 
 	load_slot_model(base, th, THM_SLOT_BOMB, &g_scene.bomb_mesh, &g_scene.bomb_tex);   /* live bomb model */
+	g_scene.bomb_noshadow = false;
+	for (int o = 0; o < th->num_objects; o++)
+		if (th->objects[o].slot == THM_SLOT_BOMB && th->objects[o].num_meshes > 0) {
+			const thm_mesh *tm = &th->objects[o].meshes[0];
+			g_scene.bomb_noshadow = (tm->num_tex > 0 && tm->tex[0].noshadow);
+			break;
+		}
 	/* Bomb's optional 2nd mesh = an additive glow shell (Space bomb01_gl "lasery" halo) */
 	g_scene.bomb_glow_mesh = -1;
 	g_scene.bomb_glow_tex = -1;
@@ -1025,6 +1080,7 @@ static void load_john(const char *base, thm_theme *th)
 	 * (k+kopf on grey.tga, fluegel on fluegel64.tga — all additive). fluegel is
 	 * dead-only so it appears only when the death sequence renders john_dead. */
 	g_scene.john_n = 0;
+	g_scene.john_noshadow = true;
 	g_scene.john_dead_n = 0;
 	g_scene.john_glide_n = 0;
 	g_scene.john_frames = 1;
@@ -1060,6 +1116,8 @@ static void load_john(const char *base, thm_theme *th)
 			mdl_free(&mdl);
 			/* alive body mesh (drives frame count, bbox, .ani) */
 			if (tm->num_tex == 0 || alive_ti >= 0) {
+				if (alive_ti < 0 || !tm->tex[alive_ti].noshadow)
+					g_scene.john_noshadow = false;
 				draw_mesh dm = { .mesh = mh, .tex = -1, .env_tex = -1, .bmin = bmn, .bmax = bmx };
 				if (alive_ti >= 0 && tm->tex[alive_ti].tga[0]
 				    && asset_resolve(base, tm->tex[alive_ti].tga, p, sizeof p) && tga_load(p, &im)) {

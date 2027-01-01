@@ -31,6 +31,7 @@ enum game_action {
 typedef struct {
 	int  master, music, sfx;   /* 0..90 */
 	bool music_on;
+	int  shadows;              /* 0=off, 1=actors, 2=all (RE god+0x2aa136) */
 	int  keys[ACT_COUNT];      /* r_key code bound to each game_action */
 } game_options;
 
