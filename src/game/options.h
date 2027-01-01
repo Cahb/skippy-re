@@ -32,6 +32,8 @@ typedef struct {
 	int  master, music, sfx;   /* 0..90 */
 	bool music_on;
 	int  shadows;              /* 0=off, 1=actors, 2=all (RE god+0x2aa136) */
+	bool highlights;           /* specular highlights toggle (RE god+0x2aa138) */
+	bool fog;                  /* scene distance fog toggle */
 	int  keys[ACT_COUNT];      /* r_key code bound to each game_action */
 } game_options;
 

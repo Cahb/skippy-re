@@ -20,6 +20,8 @@ typedef struct {
     r_mesh mesh;
     r_tex  tex;
     r_tex  env_tex;      /* Environment reflection layer (e.g. John's helmet); -1 = none */
+    bool   prelit;       /* .thm "Lit" (D3DDP_DONOTLIGHT: self-lit/fullbright) */
+    bool   specular;     /* .thm "Specular" highlight flag */
     r_vec3 bmin, bmax;   /* model-space bbox (frame 0) */
 } draw_mesh;
 
@@ -60,6 +62,8 @@ struct obj_submesh {
 	r_vec3       pos;                /* Position offset, theme Y-up -> world (x,-z,y) */
 	bool         additive;           /* SrcBlend One -> glow layer (drawn in additive pass) */
 	bool         alpha;              /* theme "Alpha" (SrcAlpha) -> cutout (alpha-test in opaque pass) */
+	bool         prelit;             /* .thm "Lit" (D3DDP_DONOTLIGHT: pre-lit/fullbright) */
+	bool         specular;           /* .thm "Specular" highlight flag */
 	/* looping vertex animation from the Model's own .ani (e.g. Egypt flying-carpet
 	 * flutter, tepisch.ani): loops [afirst, afirst+acount) at afps. acount<=1 = static. */
 	int          afirst, acount;
@@ -118,6 +122,10 @@ struct scene {
 	bool         crystal_noshadow, bomb_noshadow;
 	bool         side_alpha;             /* Side is a theme-Alpha full-image cutout (Water SIDE64 vine curtain) */
 	float        thk;                    /* platform thickness (theme SideHeight) */
+	/* Environment Fog resolved from .thm (RE FUN_0040c110 0x40ed94..0x40efb7) */
+	int          fog_mode;               /* THM_FOG_* / R_FOG_* */
+	r_color      fog_color;
+	float        fog_start, fog_end, fog_density;
 	/* generic .thm Field-layer stacks (per tile type + the mover top panes): the
 	 * theme's ordered texture list, each layer with its own blend/condition/anim,
 	 * drawn base-first across the opaque/alpha/additive passes. Replaces the old
@@ -132,6 +140,7 @@ struct scene {
 	int          destruct_fx_blend;      /* R_BLEND_ALPHA (kruemel is SrcAlpha) or ADD */
 	r_mesh       crystal_mesh;
 	r_tex        crystal_tex;
+	bool         crystal_prelit, crystal_specular;
 	r_color      crystal_color;          /* gem tint -> glow + pickup sparks (per theme) */
 	struct mesh_anim crystal_anim;       /* gem spin/bob from the theme (Rotate/Oscillate/RandomYAngle) */
 	/* CrystalFX: a notMovable spark bound to the gem, drawn attached at its animated
@@ -143,15 +152,18 @@ struct scene {
 	struct obj_render stair_obj;         /* Stair (5-8): Treppe.mdl + Treppe_Kerzen.mdl candle holders */
 	r_mesh       glue_mesh;              /* glue overlay Model (e.g. Castle spinnweben webs) */
 	r_tex        glue_tex;               /* base goo (Field cond 0, e.g. kleb) / Castle web */
+	bool         glue_prelit, glue_specular;
 	r_tex        glue_fresh_tex;         /* Field InActive overlay (never stepped, e.g. rahmen64 outline) */
 	r_tex        glue_spent_tex;         /* Field Active overlay (stepped, e.g. rahmen_gitter64 grid) */
 	float        glue_wobble[3];         /* base goo's theme Wobble params: speed, ampU, ampV */
 	r_mesh       catcher_mesh;           /* enemy (theme slot 1, e.g. Forest frosch/frog) */
 	r_tex        catcher_tex;
+	bool         catcher_prelit, catcher_specular;
 	int          catcher_frames;
 	ani_set      catcher_anim;
 	r_mesh       bomb_mesh;              /* Bomb model (slot 22) — live/flying bombs */
 	r_tex        bomb_tex;
+	bool         bomb_prelit, bomb_specular;
 	r_mesh       bomb_glow_mesh;         /* Bomb 2nd mesh (e.g. Space bomb01_gl) — additive "lasery" glow */
 	r_tex        bomb_glow_tex;
 	struct obj_render obstacle_obj;      /* destructible rock (slot 33) on type-0x17 tiles (all sub-meshes) */
@@ -165,6 +177,8 @@ struct scene {
 	r_mesh       thrower_mesh[THROWER_MAX_MESH];
 	r_tex        thrower_mtex[THROWER_MAX_MESH];
 	bool         thrower_madd[THROWER_MAX_MESH];   /* additive glow layer */
+	bool         thrower_mprelit[THROWER_MAX_MESH];
+	bool         thrower_mspec[THROWER_MAX_MESH];
 	int          thrower_nmesh;
 	int          thrower_frames;         /* Kanone.mdl frame count (meshes share it) */
 	ani_set      thrower_anim;           /* Kanone.ani clips (WALK_FORWARD + stairs) */

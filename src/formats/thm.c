@@ -175,6 +175,26 @@ static void handle_leaf(pstate *P, const stmt *s) {
                 }
         } else if (ieq(kw,"SideHeight") && s->n >= 2) {
             P->out->side_height = (float)atof(s->w[1]);
+        } else if (ieq(kw,"Fog") && s->n >= 2) {
+            /* RE FUN_0040c110 (0x40ed94..0x40efb7):
+             *   Fog none   [<density> <hex>]
+             *   Fog exp    <density> <hex>
+             *   Fog exp2   <density> <hex>
+             *   Fog linear <start> <end> <hex>
+             * Color is D3DCOLOR hex (AARRGGBB or RRGGBB); store low 24-bit RGB. */
+            int mode = THM_FOG_NONE;
+            if      (ieq(s->w[1],"exp"))    mode = THM_FOG_EXP;
+            else if (ieq(s->w[1],"exp2"))   mode = THM_FOG_EXP2;
+            else if (ieq(s->w[1],"linear")) mode = THM_FOG_LINEAR;
+            P->out->fog_mode = mode;
+            if (mode == THM_FOG_LINEAR && s->n >= 5) {
+                P->out->fog_start = (float)atof(s->w[2]);
+                P->out->fog_end   = (float)atof(s->w[3]);
+                P->out->fog_color = (unsigned)strtoul(s->w[4], NULL, 16) & 0xffffffu;
+            } else if ((mode == THM_FOG_EXP || mode == THM_FOG_EXP2) && s->n >= 4) {
+                P->out->fog_density = (float)atof(s->w[2]);
+                P->out->fog_color   = (unsigned)strtoul(s->w[3], NULL, 16) & 0xffffffu;
+            }
         }
     } else if (cur == CTX_TEXTURE && P->tex) {
         if      (ieq(kw,"Condition") && s->n>=2) P->tex->condition = cond_val(s->w[1]);
@@ -197,6 +217,8 @@ static void handle_leaf(pstate *P, const stmt *s) {
             for (int i=0;i<3;i++) m->pos[i]=(float)atof(s->w[i+1]);
         } else if (ieq(kw,"RandomYAngle")) {
             m->random_yaw = true;
+        } else if (ieq(kw,"Lit")) {
+            m->lit = true;
         } else if (ieq(kw,"Specular")) {
             m->specular = true;
         } else if (ieq(kw,"Rotate") && s->n>=4) {

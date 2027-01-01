@@ -41,7 +41,8 @@ typedef struct {
      * rates read as ~radians-per-millisecond. The generic applier turns these into the
      * per-frame spin/bob/pump instead of hand-coded sinf() constants. */
     bool  random_yaw;      /* RandomYAngle: random initial Y rotation per instance */
-    bool  specular;        /* Specular flag */
+    bool  lit;             /* Lit: pre-lit/self-lit (RE 0x40fa32 -> D3DDP_DONOTLIGHT; bypasses dir light) */
+    bool  specular;        /* Specular flag (RE 0x40faa2 -> D3DRENDERSTATE_SPECULARENABLE) */
     float rotate[3];       /* Rotate <x y z>: continuous spin rate per axis */
     bool  oscillate;       /* has an "Oscillate" */
     bool  oscillate_random;/* its 'random' sub-flag: random phase per instance */
@@ -107,6 +108,14 @@ enum {
     THM_MC_N
 };
 
+/* Environment Fog mode (RE FUN_0040c110 0x40ed94..0x40efb7, D3DRENDERSTATE_FOGTABLEMODE). */
+enum {
+    THM_FOG_NONE   = 0,
+    THM_FOG_EXP    = 1,
+    THM_FOG_EXP2   = 2,
+    THM_FOG_LINEAR = 3,
+};
+
 typedef struct {
     int        num_objects;
     thm_object objects[THM_MAX_OBJECTS];
@@ -119,6 +128,12 @@ typedef struct {
     char       bonus_tex[THM_BONUS_N][THM_PATH]; /* Freeze/InverseControl/Protection/Slowdwon/Speed icons */
     unsigned   menu_color[THM_MC_N][2]; /* Menu*TextColors: [0]=normal [1]=highlight; 0 = unset */
     float      side_height;         /* Environment SideHeight: platform side/thickness depth */
+    /* Environment Fog: "Fog exp|exp2 <density> <AARRGGBB>" or "Fog linear <start> <end> <AARRGGBB>" */
+    int        fog_mode;            /* THM_FOG_* (0 = none/disabled) */
+    unsigned   fog_color;           /* 0x00RRGGBB (low 24 bits of D3DCOLOR hex) */
+    float      fog_density;         /* exp / exp2 density */
+    float      fog_start;           /* linear start distance */
+    float      fog_end;             /* linear end distance */
 } thm_theme;
 
 bool thm_load(const char *path, thm_theme *out);

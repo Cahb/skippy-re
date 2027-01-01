@@ -224,6 +224,17 @@ static void mesh_anim_eval(const struct mesh_anim *a, float t, unsigned seed,
 	*scale = a->pump ? 1.0f + a->pump_p[0] * sinf(a->pump_p[1] * 1000.0f * t) : 1.0f;
 }
 
+/* RE FUN_00437b40 vs FUN_00437b80 & FUN_004095f0:
+ *  - prelit==false (unmarked .thm / .leo NOLIT/UNLIT): dynamically lit by D3D3 dir+ambient light
+ *  - prelit==true  (.thm Lit / .leo LIT):              D3DDP_DONOTLIGHT (pre-lit / fullbright)
+ *  - specular: gated by g_opts.highlights (RE god+0x2aa138) and skipped on pre-lit meshes */
+static void set_mat(bool prelit, bool specular)
+{
+	bool lit = !prelit;
+	bool spec = lit && specular && g_opts.highlights;
+	r_set_material(lit, spec);
+}
+
 /* Draw every sub-mesh of a loaded object at `pos`, rotated by base_yaw + each mesh's
  * own spin, bobbed/scaled per its mesh_anim. `seed` is the per-instance seed (shared by
  * all sub-meshes so they animate coherently). `want_additive` selects the pass. */
@@ -241,6 +252,7 @@ static void draw_obj(const struct obj_render *o, r_vec3 pos, float base_yaw,
 		 * drawing them black — alpha-test in this opaque pass. */
 		bool at = !want_additive && sm->alpha;
 		if (at) r_alpha_test(1);
+		if (!want_additive) set_mat(sm->prelit, sm->specular);
 		if (sm->acount > 1) {
 			/* looping vertex animation (e.g. the flying-carpet flutter): lerp between
 			 * consecutive .ani frames by wall-clock time. */
@@ -251,6 +263,7 @@ static void draw_obj(const struct obj_render *o, r_vec3 pos, float base_yaw,
 		} else {
 			r_draw_mesh(sm->mesh, sm->tex, p, (r_vec3){ sc, sc, sc }, base_yaw + yaw);
 		}
+		if (!want_additive) r_set_material(false, false);
 		if (at) r_alpha_test(0);
 	}
 	if (!want_additive)
@@ -317,6 +330,8 @@ static void leo_draw_one(const char *b, int i, float t)
 		yaw = atan2f(c[0] - a[0], c[1] - a[1]) * (180.0f / 3.14159265f) + 90.0f;
 	}
 	r_tex tx = tex_cached(b, o->tex);
+	bool prelit = o->lit || strcasecmp(o->src, "one") == 0;
+	set_mat(prelit, false);
 	if (g_scene.leo_amesh[i] >= 0 && g_scene.leo_acount[i] > 0) {
 		int fr = g_scene.leo_afirst[i] + (int)(t * g_scene.leo_afps[i]) % g_scene.leo_acount[i];
 		r_draw_mesh_frame(g_scene.leo_amesh[i], tx, wp, (r_vec3){ 1, 1, 1 }, yaw, fr);
@@ -325,6 +340,7 @@ static void leo_draw_one(const char *b, int i, float t)
 		if (m >= 0)
 			r_draw_mesh(m, tx, wp, (r_vec3){ 1, 1, 1 }, yaw);
 	}
+	r_set_material(false, false);
 }
 
 /* a .leo Model that wants alpha blending (SRCALPHA/INVSRCALPHA) — e.g. the butterfly
@@ -602,8 +618,10 @@ static void draw_john(const struct render_frame *rf)
 		}
 		r_vec3 sc = { g_scene.jscale, g_scene.jscale, g_scene.jscale };
 		if (!rf->dying)   /* the angel (dead meshes) is drawn additively in the transparent pass */
-			for (int i = 0; i < g_scene.john_n; i++)
+			for (int i = 0; i < g_scene.john_n; i++) {
+				set_mat(g_scene.john[i].prelit, g_scene.john[i].specular);
 				r_draw_mesh_lerp(g_scene.john[i].mesh, g_scene.john[i].tex, rf->jw, sc, sim.p.yaw_deg, fa, fb, t);
+			}
 		/* paraglide, two states while owned:
 		 *  - GROUNDED: stowed on the back — the theme's Condition-Paraglide John
 		 *    submeshes (Candy schirm3 / Egypt Fallschirm / Space), riding the SAME
@@ -617,15 +635,19 @@ static void draw_john(const struct render_frame *rf)
 			if (airborne && g_scene.pickup_obj[PU_PARAGLIDE].n > 0) {
 				float bob = 0.06f * sinf(rf->t * 3.0f);
 				const struct obj_submesh *sm = &g_scene.pickup_obj[PU_PARAGLIDE].sm[0];
+				set_mat(sm->prelit, sm->specular);
 				r_draw_mesh(sm->mesh, sm->tex,
 				            (r_vec3){ rf->jw.x, rf->jw.y, rf->jw.z + 1.15f + bob },
 				            sc, sim.p.yaw_deg);
 			} else if (g_scene.john_glide_n > 0) {
-				for (int i = 0; i < g_scene.john_glide_n; i++)
+				for (int i = 0; i < g_scene.john_glide_n; i++) {
+					set_mat(g_scene.john_glide[i].prelit, g_scene.john_glide[i].specular);
 					r_draw_mesh_lerp(g_scene.john_glide[i].mesh, g_scene.john_glide[i].tex,
 					                 rf->jw, sc, sim.p.yaw_deg, fa, fb, t);
+				}
 			}
 		}
+		r_set_material(false, false);
 	}
 }
 
@@ -635,7 +657,8 @@ static void draw_bombs(const struct render_frame *rf)
 {
 	bool space_theme = strcasecmp(lvl.world, "Space") == 0;
 	float bomb_yaw = space_theme ? rf->t * 90.0f : 0.0f;   /* Space bombs spin */
-	if (g_scene.bomb_mesh >= 0)
+	if (g_scene.bomb_mesh >= 0) {
+		set_mat(g_scene.bomb_prelit, g_scene.bomb_specular);
 		for (int i = 0; i < sim.num_bombs; i++) {
 			const sim_bomb *b = &sim.bombs[i];
 			if (b->fuse < 2.0f)   /* whole bomb while fusing */
@@ -645,6 +668,8 @@ static void draw_bombs(const struct render_frame *rf)
 				r_draw_mesh_shatter(g_scene.bomb_mesh, g_scene.bomb_tex, (r_vec3){ b->rx, b->ry, b->rz },
 				                    (r_vec3){ 1, 1, 1 }, 0.0f, 0, (b->fuse - 2.0f) / 0.6f);
 		}
+		r_set_material(false, false);
+	}
 }
 
 	/* ---- moving platforms + elevators: all sub-meshes at their live positions ---- */
@@ -728,6 +753,7 @@ static void draw_enemies(void)
 				for (int m = 0; m < g_scene.thrower_nmesh; m++) {
 					if (g_scene.thrower_mesh[m] < 0 || g_scene.thrower_madd[m])   /* glow layers: skip opaque pass */
 						continue;
+					set_mat(g_scene.thrower_mprelit[m], g_scene.thrower_mspec[m]);
 					if (e->dying_t > 0.0f)
 						r_draw_mesh_shatter(g_scene.thrower_mesh[m], g_scene.thrower_mtex[m], tp, (r_vec3){1,1,1}, e->yaw_deg, tfa, st);
 					else
@@ -744,6 +770,7 @@ static void draw_enemies(void)
 			int efa, efb;
 			float et;
 			anim_frame_pair(&g_scene.catcher_anim, clip, e, &efa, &efb, &et);
+			set_mat(g_scene.catcher_prelit, g_scene.catcher_specular);
 			if (e->dying_t > 0.0f) {   /* Explode FX: mesh flies apart into its triangles */
 				float st = 1.0f - e->dying_t / 0.6f;   /* 0 -> 1 */
 				r_draw_mesh_shatter(g_scene.catcher_mesh, g_scene.catcher_tex, (r_vec3){e->rx, e->ry, e->rz},
@@ -753,6 +780,7 @@ static void draw_enemies(void)
 				                 (r_vec3){1, 1, 1}, e->yaw_deg, efa, efb, et);
 			}
 		}
+		r_set_material(false, false);
 	}
 }
 
@@ -936,6 +964,7 @@ static void draw_transparent(const char *base, const struct render_frame *rf)
 	 *  - goo themes (Forest/Candy/Space, no mesh): the sticky floor texture carries
 	 *    a Wobble FX -> overlay a gently wobbling copy so the goo "flows". */
 	if (g_scene.glue_mesh >= 0) {
+		set_mat(g_scene.glue_prelit, g_scene.glue_specular);
 		for (int x = 0; x < lvl.dim_x; x++)
 			for (int y = 0; y < lvl.dim_y; y++) {
 				if (lvl.tiles[x][y].type != TT_GLUE || sim.glue_used[x][y])
@@ -944,6 +973,7 @@ static void draw_transparent(const char *base, const struct render_frame *rf)
 				r_draw_mesh(g_scene.glue_mesh, g_scene.glue_tex, (r_vec3){x + 0.5f, y + 0.5f, h},
 				            (r_vec3){1, 1, 1}, 0.0f);   /* mesh geometry defines its own size */
 			}
+		r_set_material(false, false);
 	} else if (g_scene.glue_tex >= 0) {
 		r_color white = { 255, 255, 255, 255 };
 		/* theme Wobble params: [0]=speed (per-ms in the original -> *1000 for /s),
@@ -997,6 +1027,7 @@ static void draw_transparent(const char *base, const struct render_frame *rf)
 		r_depth_write(1);
 	}
 	if (g_scene.crystal_mesh >= 0) {
+		set_mat(g_scene.crystal_prelit, g_scene.crystal_specular);
 		for (int x = 0; x < lvl.dim_x; x++)
 			for (int y = 0; y < lvl.dim_y; y++) {
 				if (sim_pickup_at(&sim, x, y) != PU_CRYSTAL)
@@ -1008,6 +1039,7 @@ static void draw_transparent(const char *base, const struct render_frame *rf)
 				r_vec3 cpos = { x + 0.5f, y + 0.5f, h + 0.25f + bob };
 				r_draw_mesh(g_scene.crystal_mesh, g_scene.crystal_tex, cpos, (r_vec3){ sc, sc, sc }, yaw);
 			}
+		r_set_material(false, false);
 	}
 	/* transparent .leo props: butterflies, fish, rays — 32bpp cutout textures whose
 	 * alpha we ignored in the opaque pass (hence the black box). Alpha-blended here
@@ -1164,6 +1196,12 @@ void render_scene_3d(const char *base, const struct render_frame *rf,
 {
 	r_set_camera(rf->view);
 	r_draw_skybox(g_scene.sky);
+	/* RE main_render_func (0x42792a..0x427947): fog enabled only AFTER skybox */
+	if (g_opts.fog && g_scene.fog_mode != THM_FOG_NONE)
+		r_set_fog(g_scene.fog_mode, g_scene.fog_color,
+		          g_scene.fog_start, g_scene.fog_end, g_scene.fog_density);
+	else
+		r_set_fog(R_FOG_NONE, (r_color){ 0, 0, 0, 255 }, 0.0f, 0.0f, 0.0f);
 
 	/* ---- debug picker: left-click ray-cast against tiles/John/crystals/props ---- */
 	scene_pick(rf, pick);

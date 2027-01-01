@@ -178,6 +178,16 @@ static void load_tiles(const char *base, thm_theme *th)
 	g_scene.tex_side  = g_scene.side_alpha ? load_tex_rel_alpha(base, side_rel) : load_tex_rel(base, side_rel);
 	g_scene.tex_exit  = load_tex_rel(base, exit_rel);
 	g_scene.thk = (th->side_height > 0.0f) ? th->side_height : 0.1875f;
+	g_scene.fog_mode    = th->fog_mode;
+	g_scene.fog_color   = (r_color){
+		(uint8_t)((th->fog_color >> 16) & 0xffu),
+		(uint8_t)((th->fog_color >> 8) & 0xffu),
+		(uint8_t)(th->fog_color & 0xffu),
+		255
+	};
+	g_scene.fog_start   = th->fog_start;
+	g_scene.fog_end     = th->fog_end;
+	g_scene.fog_density = th->fog_density;
 
 	/* Ground blob shadow texture (RE scene_init_load_assets 0x426000: Textures\shadow.tga).
 	 * Honor real 32-bpp alpha; for 24-bpp shadow maps, convert dark-on-white or bright-on-black
@@ -472,6 +482,8 @@ static void load_obj(const char *base, const thm_object *ob, struct obj_render *
 		sm->additive = tm->num_tex > 0 && strcasecmp(tm->tex[0].src_blend, "one") == 0;
 		sm->alpha = tm->num_tex > 0 && !sm->additive
 		            && (tm->tex[0].alpha || strcasecmp(tm->tex[0].src_blend, "srcalpha") == 0);
+		sm->prelit = tm->lit;
+		sm->specular = tm->specular;
 		/* Environment reflection layer (e.g. reflect_stark32): a 2nd texture flagged
 		 * Environment, drawn additively sphere-mapped over the mesh for a metallic shine. */
 		sm->env_tex = -1;
@@ -513,6 +525,8 @@ static void load_crystal_obj(const char *base, thm_theme *th)
 
 	g_scene.crystal_mesh = -1;
 	g_scene.crystal_tex = -1;
+	g_scene.crystal_prelit = false;
+	g_scene.crystal_specular = false;
 	g_scene.crystal_noshadow = false;
 	g_scene.crystal_anim = (struct mesh_anim){ 0 };
 	for (int o = 0; o < th->num_objects; o++) {
@@ -523,6 +537,8 @@ static void load_crystal_obj(const char *base, thm_theme *th)
 			thm_mesh *tm = &ob->meshes[mi];
 			if (!tm->mesh[0])
 				continue;
+			g_scene.crystal_prelit = tm->lit;
+			g_scene.crystal_specular = tm->specular;
 			g_scene.crystal_noshadow = (tm->num_tex > 0 && tm->tex[0].noshadow);
 			g_scene.crystal_anim = mesh_anim_of(tm);   /* gem spin/bob from the theme */
 			mdl_model mdl;
@@ -557,6 +573,8 @@ static void load_glue_obj(const char *base, thm_theme *th)
 
 	g_scene.glue_mesh = -1;
 	g_scene.glue_tex = -1;
+	g_scene.glue_prelit = false;
+	g_scene.glue_specular = false;
 	for (int o = 0; o < th->num_objects; o++) {
 		if (th->objects[o].slot != THM_SLOT_GLUE)
 			continue;
@@ -565,6 +583,8 @@ static void load_glue_obj(const char *base, thm_theme *th)
 			thm_mesh *tm = &ob->meshes[mi];
 			if (!tm->mesh[0])           /* skip the Field; want the .mdl Model */
 				continue;
+			g_scene.glue_prelit = tm->lit;
+			g_scene.glue_specular = tm->specular;
 			mdl_model mdl;
 			if (asset_resolve(base, tm->mesh, p, sizeof p) && mdl_load(p, &mdl)) { g_scene.glue_mesh = r_upload_mesh(mdl_frame(&mdl, 0), (int)mdl.num_verts); mdl_free(&mdl); }
 			if (tm->num_tex > 0 && tm->tex[0].tga[0] && asset_resolve(base, tm->tex[0].tga, p, sizeof p) && tga_load(p, &im)) { g_scene.glue_tex = r_load_texture_rgba(im.rgba, im.width, im.height); r_texture_repeat(g_scene.glue_tex); tga_free(&im); }
@@ -673,6 +693,8 @@ static void load_catcher(const char *base, thm_theme *th)
 
 	g_scene.catcher_mesh = -1;
 	g_scene.catcher_tex = -1;
+	g_scene.catcher_prelit = false;
+	g_scene.catcher_specular = false;
 	g_scene.catcher_noshadow = false;
 	g_scene.catcher_frames = 1;
 	memset(&g_scene.catcher_anim, 0, sizeof g_scene.catcher_anim);
@@ -684,6 +706,8 @@ static void load_catcher(const char *base, thm_theme *th)
 			thm_mesh *tm = &ob->meshes[mi];
 			if (!tm->mesh[0])
 				continue;
+			g_scene.catcher_prelit = tm->lit;
+			g_scene.catcher_specular = tm->specular;
 			mdl_model mdl;
 			if (asset_resolve(base, tm->mesh, p, sizeof p) && mdl_load(p, &mdl)) {
 				g_scene.catcher_mesh = r_upload_anim(mdl.verts, (int)mdl.num_verts, mdl.num_frames);
@@ -750,6 +774,8 @@ static void load_thrower(const char *base, thm_theme *th)
 			g_scene.thrower_mesh[idx] = m;
 			g_scene.thrower_mtex[idx] = mt;
 			g_scene.thrower_madd[idx] = tm->num_tex > 0 && strcasecmp(tm->tex[0].src_blend, "one") == 0;
+			g_scene.thrower_mprelit[idx] = tm->lit;
+			g_scene.thrower_mspec[idx] = tm->specular;
 			if (!g_scene.thrower_anim.clips[ANI_WALK_FWD].present && tm->anim[0]
 			    && asset_resolve(base, tm->anim, p, sizeof p))
 				ani_load(p, &g_scene.thrower_anim);
@@ -786,10 +812,14 @@ static void load_bomb(const char *base, thm_theme *th)
 
 	load_slot_model(base, th, THM_SLOT_BOMB, &g_scene.bomb_mesh, &g_scene.bomb_tex);   /* live bomb model */
 	g_scene.bomb_noshadow = false;
+	g_scene.bomb_prelit = false;
+	g_scene.bomb_specular = false;
 	for (int o = 0; o < th->num_objects; o++)
 		if (th->objects[o].slot == THM_SLOT_BOMB && th->objects[o].num_meshes > 0) {
 			const thm_mesh *tm = &th->objects[o].meshes[0];
 			g_scene.bomb_noshadow = (tm->num_tex > 0 && tm->tex[0].noshadow);
+			g_scene.bomb_prelit = tm->lit;
+			g_scene.bomb_specular = tm->specular;
 			break;
 		}
 	/* Bomb's optional 2nd mesh = an additive glow shell (Space bomb01_gl "lasery" halo) */
@@ -1118,7 +1148,9 @@ static void load_john(const char *base, thm_theme *th)
 			if (tm->num_tex == 0 || alive_ti >= 0) {
 				if (alive_ti < 0 || !tm->tex[alive_ti].noshadow)
 					g_scene.john_noshadow = false;
-				draw_mesh dm = { .mesh = mh, .tex = -1, .env_tex = -1, .bmin = bmn, .bmax = bmx };
+				draw_mesh dm = { .mesh = mh, .tex = -1, .env_tex = -1,
+				                 .prelit = tm->lit, .specular = tm->specular,
+				                 .bmin = bmn, .bmax = bmx };
 				if (alive_ti >= 0 && tm->tex[alive_ti].tga[0]
 				    && asset_resolve(base, tm->tex[alive_ti].tga, p, sizeof p) && tga_load(p, &im)) {
 					dm.tex = r_load_texture_rgba(im.rgba, im.width, im.height);
@@ -1156,6 +1188,7 @@ static void load_john(const char *base, thm_theme *th)
 			    && g_scene.john_glide_n < (int)(sizeof g_scene.john_glide
 			                                    / sizeof g_scene.john_glide[0])) {
 				draw_mesh dg = { .mesh = mh, .tex = -1, .env_tex = -1,
+				                 .prelit = tm->lit, .specular = tm->specular,
 				                 .bmin = bmn, .bmax = bmx };
 				if (tm->tex[glide_ti].tga[0]
 				    && asset_resolve(base, tm->tex[glide_ti].tga, p, sizeof p)

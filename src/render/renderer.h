@@ -156,8 +156,16 @@ enum { R_SIDE_NY = 1, R_SIDE_PY = 2, R_SIDE_NX = 4, R_SIDE_PX = 8, R_SIDE_ALL = 
 void r_draw_tile(r_vec3 center, r_vec3 size, r_tex top, r_tex side, r_color tint, int side_mask,
                  float top_turn, int draw_bottom);
 /* wrap alpha-marked (theme "Alpha") draws in the opaque pass: on=1 discards transparent
- * fragments (cutout), on=0 restores the default shader. */
+ * fragments (cutout), on=0 restores normal fragments. */
 void r_alpha_test(int on);
+/* distance fog modes (matching Direct3D D3DRENDERSTATE_FOGTABLEMODE / THM_FOG_*). */
+enum { R_FOG_NONE = 0, R_FOG_EXP = 1, R_FOG_EXP2 = 2, R_FOG_LINEAR = 3 };
+/* configure distance fog for subsequent 3D draws (call after r_draw_skybox so the
+ * sky stays unfogged; mode == R_FOG_NONE disables fog). */
+void r_set_fog(int mode, r_color col, float start, float end, float density);
+/* toggle directional+ambient lighting and Blinn-Phong specular highlight for
+ * subsequent mesh draws (RE FUN_00426000 / FUN_00437b40 vs FUN_00437b80). */
+void r_set_material(bool lit, bool specular);
 /* exposed side faces only, full-texture V-mapping — a full-image side (vine curtain),
  * drawn under r_alpha_test after the opaque tops. */
 void r_draw_tile_sides(r_vec3 center, r_vec3 size, r_tex side, r_color tint, int side_mask);
