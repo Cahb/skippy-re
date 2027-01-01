@@ -225,6 +225,10 @@ void audio_play_event(const sim_event *e, r_camera view, float t)
 	case SIM_EV_OBSTACLE: snd = g_scene.snd_obstacle; break;   /* rock blown open */
 	case SIM_EV_ENEMYDIE: snd = g_scene.snd_ecaught; break;   /* enemy blast-death cry */
 	case SIM_EV_JUMPPAD:  snd = g_scene.snd_jumppad; break;   /* launch (silent if theme = NONE) */
+	case SIM_EV_PARASTART:
+		r_stop_sound(g_scene.snd_fall);   /* silence fall scream when chute deploys */
+		snd = g_scene.snd_parastart;
+		break;
 	case SIM_EV_ETHROW:   snd = g_scene.snd_ethrow;  break;   /* thrower hop (Kanone), positional */
 	case SIM_EV_DESTRUCT: snd = g_scene.snd_destruct; break;  /* collapsing field -> hole */
 	case SIM_EV_REGEN:    snd = g_scene.snd_regen;   break;   /* collapsing field regenerated */

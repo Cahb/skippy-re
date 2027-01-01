@@ -196,6 +196,22 @@ int main(void)
 		       "harakiri while idle kills player and emits SIM_EV_SPLAT");
 	}
 
+	printf("Paraglide deploy sound event (MoveParaglidingStart):\n");
+	{
+		make_flat(8, 6, 1);
+		lvl.tiles[4][3].type = TT_SPAWN;
+		lvl.tiles[4][3].z_pos = 6;
+		lvl.tiles[4][3].clip_rule = 1;           /* face -X toward (3,3) at z=1 (5-block drop) */
+		sim_init(&sim, &lvl);
+		sim.inv[PU_PARAGLIDE] = 1;
+		sim_forward(&sim);
+		sim.num_events = 0;
+		for (int i = 0; i < 60 && !sim.p.gliding; i++)
+			sim_tick(&sim, 0.03f);
+		expect(sim.p.gliding && sim.inv[PU_PARAGLIDE] == 0 && has_event(SIM_EV_PARASTART),
+		       "dropping >2 cells with paraglide deploys chute and emits SIM_EV_PARASTART");
+	}
+
 	printf(fails ? "test_sim: %d FAILURE(S)\n" : "test_sim: all ok\n", fails);
 	return fails != 0;
 }

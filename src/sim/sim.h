@@ -39,6 +39,7 @@ enum {
 	SIM_EV_TSPLAT,     /* a thrower enemy splatted from a >2-block fall (SplatThrower) */
 	SIM_EV_EFALL,      /* a catcher enemy fell into the abyss (FallCatcher) */
 	SIM_EV_TFALL,      /* a thrower enemy fell into the abyss (FallThrower) */
+	SIM_EV_PARASTART,  /* player deployed paraglide chute (MoveParaglidingStart) */
 };
 
 typedef struct { unsigned char type; float x, y, z; } sim_event;

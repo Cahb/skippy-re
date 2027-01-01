@@ -222,6 +222,7 @@ struct scene {
 	r_sound      snd_esplat, snd_tsplat;      /* catcher / thrower splat-death (SplatCatcher / SplatThrower) */
 	r_sound      snd_efall, snd_tfall;        /* catcher / thrower void-fall (FallCatcher / FallThrower) */
 	r_sound      snd_jumppad;                 /* jump-pad launch (MoveJumpPad; NONE in some themes) */
+	r_sound      snd_parastart;               /* paraglide deploy one-shot (MoveParaglidingStart) */
 	r_sound      snd_ethrow;                   /* thrower hop (MoveThrower — e.g. Castle cannon Kanone.wav) */
 	r_sound      snd_teleport;                /* teleporter warp (Teleporter) */
 	r_sound      snd_timeout, snd_lastsec;   /* global: time-up + final-10s per-second tick */

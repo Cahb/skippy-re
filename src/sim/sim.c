@@ -1479,6 +1479,7 @@ static void tick_falling(sim_state *s, sim_player *p, float dt, bool is_player)
 		p->gliding = true;
 		p->falling = false;
 		s->inv[PU_PARAGLIDE]--;
+		raise_event(s, SIM_EV_PARASTART, p->rx, p->ry, p->rz);
 		return;
 	}
 	p->fall_v -= GRAVITY * dt;

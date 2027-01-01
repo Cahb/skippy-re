@@ -80,6 +80,7 @@ static void load_sounds(const char *b, const thm_theme *th)
 	g_scene.snd_efall    = load_theme_sound(b, th, "FallCatcher");       /* catcher void-fall */
 	g_scene.snd_tfall    = load_theme_sound(b, th, "FallThrower");       /* thrower void-fall */
 	g_scene.snd_jumppad  = load_theme_sound(b, th, "MoveJumpPad");       /* NONE in some themes (silent) */
+	g_scene.snd_parastart = load_theme_sound(b, th, "MoveParaglidingStart"); /* chute deploy one-shot */
 	g_scene.snd_ethrow   = load_theme_sound(b, th, "MoveThrower");       /* distinct from MoveCatcher */
 	if (g_scene.snd_ethrow < 0) g_scene.snd_ethrow = g_scene.snd_emove;                     /* fall back to the catcher hop */
 	g_scene.snd_teleport = load_theme_sound(b, th, "Teleporter");        /* teleporter warp */
